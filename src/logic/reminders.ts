@@ -344,7 +344,8 @@ export function buildReminders(
       // одно на человека, и внутри него все таблетки его.
       const подробно = поПорядку.map((medicine) => doseLine(medicine, null, день)).join('\n')
       const коротко = shortBody(поПорядку.map((medicine) => medicine.name))
-      const имя = поЛюдям && персона ? (options.personName?.(персона) ?? null) : null
+      // В семье даже единственный получатель может быть тёзкой другого профиля.
+      const имя = персона ? (options.personName?.(персона) ?? null) : null
       const кому = имя ? `${имя} · ` : ''
 
       for (let step = 0; step < шагов; step++) {

@@ -17,7 +17,8 @@ export function run() {
     catch (error) { failures++; console.log(`  FAIL ${name} — ${error.message}`) }
   }
   test('R01/R07: журнал сохраняет анализы и незнакомые удаления', () => {
-    const delta = mergeDiary(blank, { ...blank, labs: [{id:'l', owner:'p1', name:'ТТГ', results:[]}], tombstones:[{id:'never-seen',kind:'measurement',at:10}] })
+    const delta = mergeDiary(blank, { ...blank, labs: [{id:'l', owner:'profile-at-lab', name:'ТТГ', results:[]}],
+      people:[{id:'profile-at-lab', name:'Участник'}], tombstones:[{id:'never-seen',kind:'measurement',at:10}] })
     const log = emptyMergeLog(); accumulateMergeLog(log,delta.log)
     assert.equal(log.addedLabs,1); assert.equal(log.changedTombstones,1)
     assert.equal(mergeChangedAnything(log),true)

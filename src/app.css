@@ -2964,6 +2964,92 @@ kbd {
   width: 100%;
   overflow: visible;
 }
+.cgm-import { overflow-wrap: anywhere; }
+.cgm-import [role='alert'] strong { color: var(--critical-text); }
+.cgm-report__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-3);
+}
+.cgm-report__field { display: grid; align-content: start; }
+.cgm-report__filters .input,
+.cgm-report__field .input { min-inline-size: 0; max-inline-size: 100%; }
+.cgm-report__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+}
+.cgm-report__facts div {
+  min-width: 0;
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.cgm-report__facts dt { color: var(--text-secondary); }
+.cgm-report__facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cgm-trace {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  min-width: 0;
+}
+.cgm-trace__plot {
+  --cgm-plot-height: 10rem;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2);
+  font-size: var(--fs-0);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.cgm-trace__axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  height: var(--cgm-plot-height);
+}
+.cgm-trace__ticks svg {
+  display: block;
+  width: 100%;
+  height: var(--cgm-plot-height);
+}
+.cgm-trace__ticks line { stroke: var(--border-strong); }
+.cgm-trace__ticks path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.8px;
+  stroke-linecap: round;
+}
+.cgm-trace__time {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.cgm-trace__time span:last-child { text-align: end; }
+.cgm-report__points summary { cursor: pointer; min-height: 48px; align-content: center; }
+.cgm-report__table { width: 100%; table-layout: auto; }
+.cgm-report__table caption { text-align: start; color: var(--text-secondary); padding-block: var(--space-2); }
+.cgm-report__table td,
+.cgm-report__table th { overflow-wrap: anywhere; }
+@media (max-width: 420px) {
+  .cgm-trace__time span:nth-child(2) { display: none; }
+}
+.cgm-print-copy { display: none; }
+@media print {
+  .cgm-print-preview #root { display: none !important; }
+  .cgm-print-copy {
+    display: grid;
+    gap: 5mm;
+  }
+  .cgm-print-copy .cgm-trace { break-inside: avoid; }
+  .cgm-print-copy .cgm-trace__ticks path { stroke: #222; }
+}
 .chart__legend {
   display: flex;
   gap: var(--space-4);
@@ -3925,3 +4011,21 @@ kbd {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
+
+/* Сначала значение и момент замера, затем сохранение. Закреплённая кнопка
+   не должна заслонять обязательный выбор на узком экране. */
+.app [data-measure-entry="glucose"] .form-actions {
+  position: static;
+  margin-inline: 0;
+  margin-bottom: 0;
+  padding: 0;
+  border-top: 0;
+}
+[data-measure-entry="glucose"] .chip { padding-inline: var(--space-3); }
+[data-measure-entry] h2 { scroll-margin-block-start: var(--concept-header-height, 72px); }
+.reading-receipt, .removed-reading {
+  overflow-wrap: anywhere;
+  scroll-margin-block: calc(var(--concept-header-height, 72px) + 12px) calc(var(--bottom-tabs-height, 64px) + 12px);
+}
+.reading-receipt .btn { margin-top: var(--space-2); }
+.reading-receipt .editrow { margin-top: var(--space-3); }

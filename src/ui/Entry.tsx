@@ -1,3 +1,6 @@
+import { wheelSubmitError } from './WheelField'
+import type { Measurement } from '../types'
+import { ReadingReceipt } from './ReadingReceipt'
 import { useId, useRef, useState } from 'react'
 import type { BpReading } from '../types'
 import { alertFor, classify } from '../logic/classify'
@@ -8,21 +11,20 @@ import { ValueField, useCoarsePointer } from './ValueField'
 import { useDraftState } from './useDraftState'
 
 
-const SAVED_AT = new Intl.DateTimeFormat('ru-RU', {
-  day: 'numeric',
-  month: 'long',
-  hour: '2-digit',
-  minute: '2-digit',
-})
-
 export function Entry({
   user,
   onAdd,
+  owner,
+  readings,
+  onCorrect,
   draftKey = 'local',
 }: {
   /** Кнопка на приборе. `null` — её нет, и запись пойдёт с нулём. */
   user: number | null
   onAdd: (reading: BpReading) => Promise<void>
+  owner?: string
+  readings?: BpReading[]
+  onCorrect?: (reading: Measurement, expected: Measurement) => Promise<void>
   draftKey?: string
 }) {
   const whenLabelId = useId()
@@ -37,13 +39,15 @@ export function Entry({
   /** Запись идёт: кнопка глохнет, второе нажатие не заводит дубль. */
   const [busy, setBusy] = useDraftState(`bp:${draftKey}:busy`, false)
   /** Что именно записали — для подтверждения, которое человек может сверить. */
-  const [saved, setSaved] = useDraftState<{ sys: number; dia: number; bpm: number | null; ts: number } | null>(`bp:${draftKey}:saved`, null)
+  const [submitted, setSaved] = useState<BpReading | null>(null)
+  const saved = submitted && readings ? readings.find(item => item.id === submitted.id) : submitted
 
   const coarse = useCoarsePointer()
   const sysRef = useRef<{ focus(): void }>(null)
   const diaRef = useRef<{ focus(): void }>(null)
   const empty = !sys.trim() && !dia.trim() && !bpm.trim()
   const enterValue = (set: React.Dispatch<React.SetStateAction<string>>, value: React.SetStateAction<string>) => {
+    if (submitted) setSaved(null)
     if (empty && !editingWhen) setWhen(toLocalInput(new Date()))
     set(value)
   }
@@ -57,9 +61,11 @@ export function Entry({
   const preview = complete ? classify(sysValue, diaValue) : null
   const warning = complete ? alertFor(sysValue, diaValue) : null
 
-  async function submit(event: React.FormEvent) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
+    const pending = wheelSubmitError(event.currentTarget)
+    if (pending) return setError(pending)
     setSaved(null)
 
     if (!Number.isFinite(sysValue) || sysValue < 40 || sysValue > 300) {
@@ -107,12 +113,7 @@ export function Entry({
     // так же, как до нажатия, — человек, не уверенный, что попал по кнопке,
     // жмёт ещё раз и получает дубль измерения. Подтверждение должно быть
     // соразмерно действию и показывать записанное, а не мигать словом.
-    setSaved({
-      sys: reading.sys,
-      dia: reading.dia,
-      bpm: reading.bpm ?? null,
-      ts: reading.ts,
-    })
+    setSaved(reading)
     setSys('')
     setDia('')
     setBpm('')
@@ -120,14 +121,16 @@ export function Entry({
     setArm('')
     setWhen(toLocalInput(new Date()))
     setEditingWhen(false)
-    sysRef.current?.focus()
   }
 
-  return (
-    <form className="card" onSubmit={submit} data-tour="bp-entry">
+  return <>
+    {saved && <ReadingReceipt key={saved.id} owner={owner} reading={saved} onCorrect={onCorrect} tone="good">
+      <b>Записано: {saved.sys}/{saved.dia} мм рт. ст.{saved.bpm !== null && <>, пульс {saved.bpm}</>}</b>
+    </ReadingReceipt>}
+    <form className="card" data-measure-entry="bp" onSubmit={submit} data-tour="bp-entry">
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="card__head">
-          <h2>Записать измерение</h2>
+          <h2 tabIndex={-1}>Записать измерение</h2>
           {preview && (
             <span className="badge badge--solid" style={{ ['--dot' as string]: preview.color }}>
               <span className="badge__dot" />
@@ -199,20 +202,6 @@ export function Entry({
           </button>
         </div>
 
-        <Reveal open={saved !== null}>
-          <div style={{ paddingTop: 'var(--space-4)' }} role="status" aria-live="polite">
-            {saved && (
-              <Banner tone="good">
-                <b>
-                  Записано: {saved.sys}/{saved.dia}
-                  {saved.bpm !== null && <>, пульс {saved.bpm}</>}
-                </b>
-                <div style={{ marginTop: 4 }}>{SAVED_AT.format(saved.ts)}</div>
-              </Banner>
-            )}
-          </div>
-        </Reveal>
-
         {/* Медицинское предупреждение — под кнопкой: оно не должно сдвигать её вниз
             в тот момент, когда человек уже дописывает вторую цифру. */}
         <Reveal open={warning !== null}>
@@ -229,5 +218,5 @@ export function Entry({
         </Reveal>
       </fieldset>
     </form>
-  )
+  </>
 }

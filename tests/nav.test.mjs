@@ -31,6 +31,15 @@ export function run() {
   check('дно — вкладка', tabOf(корень) === 'intake' && depthOf(корень) === 0)
   check('с вкладки снимать нечего — приложение свернётся', pop(корень) === null)
 
+  for (const tab of ['bp', 'glucose']) {
+    const quick = [{ kind: 'tab', tab, fromToday: true }]
+    check('Быстрая запись ' + tab + ' сохраняет маршрут', pathOf(quick) === tab && depthOf(quick) === 1)
+    const tools = push(quick, { kind: 'sub', sub: 'settings' })
+    check('Настройки поверх ' + tab + ' не забывают источник',
+      depthOf(tools) === 2 && tabOf(pop(tools)) === tab && tabOf(pop(pop(tools))) === 'overview')
+    check('Прямой вход ' + tab + ' без лишнего возврата', pop(rootStack(tab)) === null)
+  }
+
   for (const узел of УЗЛЫ) {
     const глубже = push(корень, узел)
     check(`«${узел.kind}» кладётся и снимается`, depthOf(глубже) === 1 && tabOf(pop(глубже)) === 'intake')

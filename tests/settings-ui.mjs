@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { FROZEN, seed, settleAny, settle, go } from '../tools/visual.mjs'
 
-const out = 'reviews/evidence/settings-ui'
+const out = process.env.EVIDENCE_DIR ?? 'reviews/evidence/settings-ui'
 const latestChange = readFileSync('CHANGELOG.md','utf8').split(/^## \d+\.\d+\.\d+[^\n]*\n/m)[1].match(/^- (.+)$/m)[1].replaceAll('**','')
 mkdirSync(out, { recursive: true })
 const sounds = [
@@ -178,6 +178,13 @@ try {
 
     await open(page, 'Копии и восстановление')
     await measure(page, 'backup-default', profile)
+    await page.getByText(/Архив датчика Juggluco хранится отдельно/).waitFor()
+    const streamHeader = 'Sensorid\tnr\tUnixTime\tYYYY-mm-ddTHH:MM:SS\tTZ\tMin\tmg/dL\tRate\tChangeLabel'
+    await page.locator('input[type="file"][accept*=".tsv"]').setInputFiles({
+      name: 'stream.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(streamHeader),
+    })
+    await page.getByText(/выберите профиль.*Импорт CGM из Juggluco/).waitFor()
+    assert.deepEqual((await database(page, 'read')).measurements, saved.measurements)
     assert.equal(await page.getByRole('button', { name: 'Удалить все измерения', exact: true }).isVisible(), false)
     await expand(page, 'Удалить все измерения')
     await page.getByRole('button', { name: 'Удалить все измерения', exact: true }).click()
@@ -360,6 +367,23 @@ try {
     await group.getByRole('button',{name:'Все',exact:true}).click()
     await page.waitForFunction(()=>window.reminderQueue.some(r=>r.kind==='timer'&&r.person==='spouse'))
     assert.equal((await database(page,'read')).settings.reminderPeople,undefined)
+    if (profile === 'normal-light') {
+      const { settings } = await database(page, 'read')
+      const [self, daughter, spouse] = settings.people
+      const legacy = [self, daughter, ...Array.from({ length: 6 }, (_, index) => ({ id: `legacy-${index}`, name: `Участник ${index + 3}` })), spouse]
+      await patch(page, { people: legacy })
+      await open(page, 'Напоминания')
+      await page.getByRole('status').filter({ hasText: 'Супруга' }).filter({ hasText: 'по расписанию недоступны' }).waitFor()
+      await page.waitForFunction(() => window.reminderQueue.some(r => r.kind === 'timer' && r.person === 'spouse'))
+      const queue = await page.evaluate(() => window.reminderQueue)
+      for (const kind of ['dose', 'measure', 'lab']) {
+        assert.ok(queue.some(r => r.kind === kind && r.person === 'self'))
+        assert.ok(!queue.some(r => r.kind === kind && r.person === 'spouse'))
+      }
+      assert.equal(new Set(queue.map(r => r.id)).size, queue.length)
+      assert.deepEqual((await database(page, 'read')).settings.people.map(p => p.id), legacy.map(p => p.id))
+      check('Legacy ninth profile stays accessible, keeps local timers and cannot collide in scheduled reminder IDs')
+    }
     await patch(page,{people:[{id:'self',name:'Леонид'}],activePerson:'self',reminderPeople:[]})
     await open(page,'Напоминания')
     await page.getByRole('group',{name:'Чьи напоминания получать'}).getByRole('button',{name:'Все',exact:true}).click()

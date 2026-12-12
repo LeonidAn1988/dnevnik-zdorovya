@@ -16,10 +16,10 @@ export function ModernOverview({ now, onPressure, onGlucose, compact = false }: 
       <p>{DAY.format(now)}</p>
     </div>}
     {(onPressure || onGlucose) && <div className="modern-quick-actions" aria-label="Быстрая запись">
-      {onPressure && <button className="modern-quick-action" aria-label="Записать давление" onClick={onPressure}>
+      {onPressure && <button className="modern-quick-action" data-entry-shortcut="bp" aria-label="Записать давление" onClick={onPressure}>
         <PressureIcon /><span>{compact ? 'Давление' : <>Записать <strong>давление</strong></>}</span><PlusIcon />
       </button>}
-      {onGlucose && <button className="modern-quick-action" aria-label="Записать сахар" onClick={onGlucose}>
+      {onGlucose && <button className="modern-quick-action" data-entry-shortcut="glucose" aria-label="Записать сахар" onClick={onGlucose}>
         <GlucoseIcon /><span>{compact ? 'Сахар' : <>Записать <strong>сахар</strong></>}</span><PlusIcon />
       </button>}
     </div>}

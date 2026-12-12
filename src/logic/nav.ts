@@ -21,7 +21,7 @@
 
 /** Узел стека. Первый всегда `tab`, остальные — то, что открылось поверх. */
 export type Node =
-  | { kind: 'tab'; tab: string }
+  | { kind: 'tab'; tab: string; fromToday?: boolean }
   /** Подэкран настроек: экран, люди, нормы, напоминания, копия, о приложении. */
   | { kind: 'sub'; sub: string }
   /** Человек внутри «Людей». */
@@ -69,7 +69,16 @@ export const push = (stack: Stack, node: Node): Stack => [...stack, node]
  * случае сворачивает приложение, а не закрывает его. Свёрнутое открывается
  * мгновенно и с того же места.
  */
-export const pop = (stack: Stack): Stack | null => (stack.length > 1 ? stack.slice(0, -1) : null)
+export function pop(stack: Stack): Stack | null {
+  if (stack.length > 1) return stack.slice(0, -1)
+  return fromToday(stack) ? rootStack('overview') : null
+}
+
+// Quick entry stays the current tab in the navigation bar. Back should
+// still return to the exact action that opened it, including on Android.
+function fromToday(stack: Stack): boolean {
+  return stack[0]?.kind === 'tab' && stack[0].fromToday === true
+}
 
 /** Заменить верхний узел, не меняя глубины: шаг знакомства, другой человек. */
 export function replaceTop(stack: Stack, node: Node): Stack {
@@ -77,7 +86,7 @@ export function replaceTop(stack: Stack, node: Node): Stack {
 }
 
 /** Глубина сверх вкладки: сколько раз «Назад» сработает, прежде чем свернуть. */
-export const depthOf = (stack: Stack): number => Math.max(0, stack.length - 1)
+export const depthOf = (stack: Stack): number => Math.max(0, stack.length - 1) + (fromToday(stack) ? 1 : 0)
 
 /**
  * Нажали по вкладке.

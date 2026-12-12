@@ -51,6 +51,16 @@ export function run() {
   const json = parseJson(toJson(sample))
   check('JSON: все записи на месте', json.measurements.length === 3)
   check('JSON: идентификаторы сохранены', json.measurements.every((r, i) => r.id === sample[i].id))
+  const notation = { ...sample[0], note: ' = 1' }
+  check('CSV: текст с ведущим знаком формулы экранируется', toCsv([notation]).endsWith(",' = 1,"))
+  check('JSON: оригинал заметки сохранён', parseJson(toJson([notation])).measurements[0].note === notation.note)
+
+  const withOwner = { ...sample[1], user: 0, person: 'owner-without-device', note: 'первая строка\n"вторая строка"' }
+  const owned = parseCsv(toCsv([withOwner])).measurements[0]
+  check('CSV: профиль, нулевая кнопка и многострочная заметка переживают перенос',
+    owned.person === withOwner.person && owned.user === 0 && owned.note === withOwner.note)
+  const legacyZero = parseCsv('datetime,sys,dia,user\n2026-08-10 07:05:00,108,76,0').measurements[0]
+  check('CSV: явный ноль в старом файле не становится первой кнопкой', legacyZero.user === 0 && !legacyZero.person)
 
   const omblepyCsv = 'datetime,dia,sys,bpm,mov,ihb\n2026-08-10 07:05:00,82,128,71,0,1\n2026-08-09 13:00:00,95,145,88,0,0\n'
   const fromOmblepy = parseCsv(omblepyCsv)
@@ -86,6 +96,42 @@ export function run() {
   check('мусорные строки не ломают импорт', fromDirty.measurements.length === 1)
   check('мусорные строки посчитаны пропущенными', fromDirty.skipped === 2, `skipped=${fromDirty.skipped}`)
 
+  const dates = parseCsv([
+    'datetime,sys,dia',
+    '2026-10-25T02:30:00.123+02:00,128,82',
+    '2026-10-25T02:30:00.456+0100,128,82',
+    '2026-08-10T07:05:00Z,128,82',
+    '2026-08-10T07:05:00-03:30,128,82',
+    '1970-01-01T00:00:00Z,128,82',
+    '10/08/26 07:05,128,82',
+    '29.02.2024,128,82',
+    '2026-02-29T07:05:00Z,128,82',
+    '31.04.2026 07:05,128,82',
+    '2026-08-10T24:00:00+03:00,128,82',
+    '2026-08-10T07:05:00+03:60,128,82',
+    '2026-08-10T07:05:00Z extra,128,82',
+    '2026-08-10T,128,82',
+  ].join('\n'))
+  const expectedDates = [
+    Date.UTC(2026, 9, 25, 0, 30, 0, 123),
+    Date.UTC(2026, 9, 25, 1, 30, 0, 456),
+    Date.UTC(2026, 7, 10, 7, 5),
+    Date.UTC(2026, 7, 10, 10, 35),
+    0,
+    new Date(2026, 7, 10, 7, 5).getTime(),
+    new Date(2024, 1, 29).getTime(),
+  ]
+  check('CSV: абсолютное время с UTC, смещением и долями секунды и старый локальный формат',
+    JSON.stringify(dates.measurements.map(row => row.ts)) === JSON.stringify(expectedDates))
+  check('CSV: смещения различают одинаковое местное время при переводе часов',
+    dates.measurements.length >= 2 && dates.measurements[0].id !== dates.measurements[1].id)
+  check('CSV: невозможные даты, время, смещение и лишний текст отклонены', dates.skipped === 6)
+  if (Intl.DateTimeFormat().resolvedOptions().timeZone === 'Europe/Berlin') {
+    const gap = parseCsv('datetime,sys,dia\n2026-03-29 02:30,128,82\n2026-03-29T02:30:00+01:00,128,82')
+    check('CSV: пропущенное при переводе часов местное время требует явного смещения',
+      gap.skipped === 1 && gap.measurements[0]?.ts === Date.UTC(2026, 2, 29, 1, 30))
+  }
+
   // ── сахар ────────────────────────────────────────────────────────────────
 
   const mixed = [
@@ -108,6 +154,21 @@ export function run() {
     'CSV: давление не пострадало от соседства с сахаром',
     mixedBack.measurements.filter((m) => m.kind === 'bp').length === 3,
   )
+
+  const conflict = (name, csv) => {
+    let message = ''
+    try { parseImportFile('data.csv', csv) } catch (error) { message = error.message }
+    check('CSV: ' + name, /Импорт отменён.*№1 и №2.*JSON/.test(message) && !message.includes('PRIVATE'), message)
+  }
+  conflict('различное давление в старом формате', 'datetime,sys,dia,user\n2026-08-10 07:05,120,75,1\n2026-08-10 07:05,130,75,1')
+  conflict('различный сахар в старом формате', 'datetime;mmol\n2026-08-10 07:05;5,5\n2026-08-10 07:05;6,1')
+  conflict('разное время в одной секунде', 'datetime,sys,dia\n2026-08-10T07:05:00.001Z,120,75\n2026-08-10T07:05:00.002Z,120,75')
+  conflict('различаются только профили', toCsv([withOwner, { ...withOwner, person: 'PRIVATE' }]))
+  conflict('различаются только многострочные заметки', toCsv([withOwner, { ...withOwner, note: 'PRIVATE' }]))
+  conflict('различается только момент замера сахара', toCsv([mixed[3], { ...mixed[3], context: 'after-meal' }]))
+  const repeated = parseCsv(toCsv([sample[0], sample[0], { ...sample[0], user: 2 }, { ...mixed[3], ts: sample[0].ts }]))
+  check('CSV: повторы, другой номер и другой вид за ту же секунду допустимы',
+    repeated.measurements.length === 4 && new Set(repeated.measurements.map(m => m.id)).size === 3)
 
   const mixedJson = parseJson(toJson(mixed))
   check('JSON: оба дневника в одной резервной копии', mixedJson.measurements.length === 5)
@@ -263,14 +324,14 @@ export function run() {
     targetSys: 130, targetDia: 80, glucoseFastingMax: 6.5, glucosePostMealMax: 9, glucoseLow: 4, trackGlucose: true,
     intakeTimes: { morning: '06:30', day: '12:00', evening: '18:00', night: '21:00' },
   }
-  const слито = mergeRestoredSettings(своё, изФайла)
+  const слито = mergeRestoredSettings(своё, изФайла, true)
   check('устройство остаётся своим', слито.theme === 'dark' && слито.textScale === 'xlarge' && слито.remindersOn === true && слито.pairingKey === 'мой-ключ' && слито.backupLastAt === 5)
   check('цели и часы — из файла', слито.targetSys === 130 && слито.intakeTimes.morning === '06:30' && слито.trackGlucose === true)
   check('семья заводится из файла, когда здесь её нет', слито.people.length === 2 && слито.activePerson === 'p-mom')
 
   const семейное = { ...своё, people: [{ id: 'p1', name: 'Леонид', deviceUser: 1 }, { id: 'p-w', name: 'Жена' }], activePerson: 'p-w' }
   const слито2 = mergeRestoredSettings(семейное, изФайла)
-  check('свою семью чужой файл не затирает', слито2.people.length === 2 && слито2.people[0].name === 'Леонид' && слито2.activePerson === 'p-w')
+  check('свою семью чужой файл не затирает и добавляет людей по ID', слито2.people.map(p => p.id).join() === 'p1,p-w,p-dad,p-mom' && слито2.people[0].name === 'Леонид' && слито2.activePerson === 'p-w')
   check('и личное чужого файла не берётся', слито2.targetSys === 135 && слито2.intakeTimes.morning === '08:00')
 
   // Свой файл при заведённой семье: все здешние люди есть в файле — берём его
@@ -288,14 +349,14 @@ export function run() {
   // То же условие наружу — для сообщения после восстановления.
   check('личное не берётся: чужой файл при заведённой семье', takesPersonalFrom(семейное, изФайла) === false)
   check('личное берётся: свой файл', takesPersonalFrom(семейное, свой) === true)
-  check('личное берётся: семья ещё не заведена', takesPersonalFrom(своё, изФайла) === true)
+  check('личное берётся после подтверждения пустого дневника', takesPersonalFrom(своё, изФайла, true) === true)
   check('переименованный одиночка — уже семья, чужое не берётся', takesPersonalFrom({ people: [{ id: 'p1', name: 'Леонид', deviceUser: 1 }] }, изФайла) === false)
   // `p1` есть на каждой установке — чужой файл с ним за свой не сходит, а свой с тем же именем — сходит.
   check('чужой файл с p1 другого имени — не свой', takesPersonalFrom({ people: [{ id: 'p1', name: 'Леонид', deviceUser: 1 }] }, { people: [{ id: 'p1', name: 'Отец', deviceUser: 1 }, { id: 'p-mom', name: 'Мама' }] }) === false)
   check('свой файл с p1 того же имени — свой', takesPersonalFrom({ people: [{ id: 'p1', name: 'Леонид', deviceUser: 1 }, { id: 'p-w', name: 'Жена' }] }, { people: [{ id: 'p1', name: 'Леонид ', deviceUser: 1 }, { id: 'p-w', name: 'Жена' }, { id: 'p-k', name: 'Ребёнок' }] }) === true)
   check('старая копия без людей при заведённой семье — личное не берётся', takesPersonalFrom(семейное, { targetSys: 120 }) === false)
   check('файл без одного из здешних людей — не свой', takesPersonalFrom(семейное, { people: [{ id: 'p1', name: 'Леонид', deviceUser: 1 }] }) === false)
-  check('одиночка «Я» с пересозданным идентификатором — семья не заведена, файл берётся', takesPersonalFrom({ people: [{ id: 'pmtizy0g4', name: 'Я', deviceUser: 1 }] }, изФайла) === true)
+  check('имя «Я» само по себе не подтверждает пустой дневник', takesPersonalFrom({ people: [{ id: 'pmtizy0g4', name: 'Я', deviceUser: 1 }] }, изФайла) === false)
 
   // Известному курсу из копии дописывается только отсутствующее.
   // Владелец из списка ушёл: он теперь `person` и пустым не бывает.

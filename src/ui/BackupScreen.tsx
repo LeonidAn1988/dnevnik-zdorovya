@@ -13,7 +13,7 @@
 
 import { useRef, useState } from 'react'
 import type { Measurement, Settings as SettingsData } from '../types'
-import { download, parseImportFile, toCsv, toJson, type ImportResult, takesPersonalFrom } from '../logic/io'
+import { download, parseImportFile, toCsv, toJson, type ImportResult } from '../logic/io'
 import { decryptBackup, isEncrypted } from '../logic/crypto'
 import { Banner, BackBar, Field } from './bits'
 import { DataSafety } from './Backup'
@@ -51,14 +51,18 @@ export function BackupScreen({
   const [закрытый, setЗакрытый] = useState<{ name: string; text: string } | null>(null)
   const [пароль, setПароль] = useState('')
 
-  async function восстановить(name: string, text: string) {
+  async function восстановить(name: string, text: string, password?: string) {
     try {
       const parsed = parseImportFile(name, text)
       const { added, medicines, settingsRestored } = await onRestore(parsed)
+      if (password !== undefined && settingsRestored) {
+        backup.setPassword(password)
+        onPatch({ backupEncrypt: true })
+      }
       const parts = [`Прочитано записей: ${parsed.measurements.length}, добавлено новых: ${added}.`]
       if (medicines > 0) parts.push(`Добавлено препаратов в аптечку: ${medicines}.`)
       if (settingsRestored) parts.push('Настройки восстановлены.')
-      else if (parsed.settings) parts.push('Люди, цели и часы приёма оставлены свои: в файле не все здешние люди.')
+      else if (parsed.settings) parts.push('Текущие цели и расписание сохранены.')
       if (parsed.skipped) parts.push(`Не удалось прочитать строк: ${parsed.skipped}.`)
       setMessage({ tone: 'good', text: parts.join(' ') })
       setЗакрытый(null)
@@ -102,18 +106,9 @@ export function BackupScreen({
     if (!закрытый) return
     try {
       const открытый = await decryptBackup(закрытый.text, пароль)
-      // Пароль подошёл. Если копия своя — включаем шифрование и запоминаем
-      // пароль: иначе на новом телефоне зашифрованная копия перезаписалась бы
-      // открытой при первой же записи. Чужую копию (отца, чтобы посмотреть)
-      // открыть можно, но свои копии её паролем не закрываем.
-      const разобранная = parseImportFile('копия.json', открытый)
-      if (!разобранная.settings || takesPersonalFrom(settings, разобранная.settings)) {
-        onPatch({ backupEncrypt: true })
-        backup.setPassword(пароль)
-      }
       // Имя берём исходное, но разбор всегда как JSON: зашифрованной бывает
       // только полная копия, а расширение у файла может быть любым.
-      await восстановить(закрытый.name.endsWith('.json') ? закрытый.name : `${закрытый.name}.json`, открытый)
+      await восстановить(закрытый.name.endsWith('.json') ? закрытый.name : `${закрытый.name}.json`, открытый, пароль)
     } catch (error) {
       setMessage({ tone: 'critical', text: error instanceof Error ? error.message : String(error) })
     }
@@ -221,7 +216,7 @@ export function BackupScreen({
             </button>
           </div>
           <div className="muted" style={{ marginTop: 'var(--space-3)' }}>
-            Здесь только измерения. Дневник целиком переносит копия.
+            Здесь только разовые измерения давления и сахара. Архив датчика выгружается в разделе «Сахар».
           </div>
         </details>
       </div>
@@ -230,7 +225,7 @@ export function BackupScreen({
         <details open={confirmClear}>
           <summary>Удалить все измерения</summary>
         <p className="muted" style={{ marginTop: 0 }}>
-          Аптечка и расписание приёма останутся. Восстановить удалённое можно будет только из копии.
+          Архив датчика, аптечка и расписание приёма останутся. Восстановить удалённое можно будет только из копии.
         </p>
         {confirmClear ? (
           <Banner tone="critical">
@@ -246,7 +241,7 @@ export function BackupScreen({
                 onClick={async () => {
                   await onClearAll()
                   setConfirmClear(false)
-                  setMessage({ tone: 'good', text: 'Все измерения удалены.' })
+                  setMessage({ tone: 'good', text: 'Разовые измерения удалены. Архив датчика сохранён.' })
                 }}
               >
                 Да, удалить всё

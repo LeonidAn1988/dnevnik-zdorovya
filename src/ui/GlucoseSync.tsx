@@ -16,7 +16,6 @@ export function GlucoseSync({
   log,
   person,
   deviceUser,
-  device,
 }: {
   onImport: (readings: GlucoseReading[]) => Promise<number>
   log: (level: LogLevel, message: string) => void
@@ -28,14 +27,13 @@ export function GlucoseSync({
    */
   person: string | null
   deviceUser: number | null
-  device?: string
 }) {
   const [busy, setBusy] = useState(false)
   const [count, setCount] = useState(0)
   const [outcome, setOutcome] = useState<{ total: number; added: number; skipped: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  function toReading(record: GlucoseRecord): GlucoseReading | null {
+  function toReading(record: GlucoseRecord, deviceId: string): GlucoseReading | null {
     // Запись без значения прибору не запрещена, но в дневнике ей не место.
     if (record.mmol === null) return null
     const ts = record.date.getTime()
@@ -49,7 +47,7 @@ export function GlucoseSync({
       context: record.context ?? 'before-meal',
       user: deviceUser ?? 1,
       ...(person ? { person } : {}),
-      ...(device ? { device } : {}),
+      device: deviceId,
       source: 'device',
     }
   }
@@ -60,9 +58,9 @@ export function GlucoseSync({
     setOutcome(null)
     setCount(0)
     try {
-      const device = await pickGlucoseMeter()
-      const { records } = await downloadGlucoseRecords(device, log, setCount)
-      const readings = records.map(toReading).filter((r): r is GlucoseReading => r !== null)
+      const meter = await pickGlucoseMeter()
+      const { records } = await downloadGlucoseRecords(meter, log, setCount)
+      const readings = records.map((record) => toReading(record, meter.id)).filter((r): r is GlucoseReading => r !== null)
       const added = await onImport(readings)
       setOutcome({ total: records.length, added, skipped: records.length - readings.length })
     } catch (caught) {

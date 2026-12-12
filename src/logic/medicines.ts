@@ -597,11 +597,11 @@ export function historyTotal(курс: Pick<Regimen, 'history'>): { planned: num
   }
 }
 
-/** За сколько минут до первого приёма карточки части суток открываются кнопки. */
+/** За сколько минут до планового времени открывается обычная отметка этого приёма. */
 export const EARLY_WINDOW_MIN = 60
 
 /**
- * Открылось ли окно части суток — можно ли уже отмечать её приёмы.
+ * Открыто ли окно конкретного приёма.
  *
  * Раньше кнопки «Принял» и «Принял всё» у «Вечера» были живыми с самого утра,
  * а после утренней отметки становились единственными синими кнопками на
@@ -610,11 +610,11 @@ export const EARLY_WINDOW_MIN = 60
  * гасло (отмеченное из набора исключается), а в отчёт врачу уходил приём,
  * которого не было.
  *
- * Окно открывается за час до первого приёма карточки: раннее «с ужином»
- * проходит без лишних шагов, а утро до вечера не дотягивается.
+ * Две строки одной части суток могут иметь разные окна, даже при одинаковых
+ * условиях приёма относительно еды.
  */
-export function partWindowOpen(day: number, firstTime: string, now: number): boolean {
-  const minutes = parseTime(firstTime)
+export function partWindowOpen(day: number, time: string, now: number): boolean {
+  const minutes = parseTime(time)
   if (minutes === null) return true
   return now >= momentOf(new Date(day), minutes - EARLY_WINDOW_MIN)
 }

@@ -5,26 +5,36 @@ import { chromium } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 const source = `
 import React,{StrictMode,useState} from 'react';import{createRoot}from'react-dom/client';
-import{installPlatform}from'./src/platform/ports';import{webPlatform}from'./src/platform/web';
+import{installPlatform,platform}from'./src/platform/ports';import{webPlatform}from'./src/platform/web';
 import{DEFAULT_SETTINGS,saveSettings,getAllMedicines,getAllTombstones,getAllLabs,getInstallId,putMedicine}from'./src/db/store';
 import{useFamilySync,describeMerge}from'./src/ui/useFamilySync';import{emptyMergeLog}from'./src/logic/merge';import{installSuffix}from'./src/logic/yandex';
+import{FamilyScreen}from'./src/ui/Family';
 const fixture=window.fixture;let token=null,held=false;
+const rosterCloud=['capacity-cloud','deleted-cloud','legacy-conflict-cloud'].includes(fixture);
 window.calls=[];window.uploads=[];window.removals=[];window.completedUploads=[];
 const peer=key=>'дневник-peer-'+(key==='A'?'aaa111':'bbb222')+'.json';
-const diary=key=>JSON.stringify({format:'omron-bp/v7',measurements:[],medicines:[{id:'remote-'+key,name:'Synthetic '+key,dose:'',left:3,expires:null}],regimens:[],labs:[],tombstones:[],settings:{people:[{id:'person-'+key,name:'Synthetic '+key}]}});
+const diary=key=>JSON.stringify({format:'omron-bp/v7',measurements:[],medicines:[{id:'remote-'+key,name:'Synthetic '+key,dose:'',left:3,expires:null}],regimens:[],labs:[],tombstones:[],settings:{people:[{id:fixture==='legacy-conflict-cloud'&&key==='B'?'p1':'person-'+key,name:'Synthetic '+key}]}});
+const capacityPeers=()=>['A','B'].filter(id=>id==='A'||!window.removeOverflow).map(id=>({id,name:peer(id),modified:2,size:100}));
 const cloud={token:()=>token,setToken:value=>{token=value||null},canDownload:()=>true,
- list:async()=>{const key=token?.[0];window.calls.push(['list',key]);window.listCounts??={};window.listCounts[key]=(window.listCounts[key]||0)+1;if(key==='A'&&fixture==='switch-list'&&window.listCounts[key]===2){await new Promise(resolve=>{window.releasePending=resolve;window.pending='list'})}if(key==='B'&&fixture==='invalid-reconnect')throw Error('Synthetic B validation failure');const suffix=installSuffix(await getInstallId());return [{name:'дневник-Old'+key+'-'+suffix+'.json',modified:1,size:100},{name:peer(key),modified:2,size:100}]},
- download:async name=>{const key=token?.[0];window.calls.push(['download',key,name]);if(key==='A'&&!held&&['switch-download','disconnect-download','late-error','invalid-reconnect','pending-download'].includes(fixture)){held=true;await new Promise((resolve,reject)=>{window.releasePending=()=>fixture==='late-error'?reject(Error('Synthetic late A error')):resolve();window.pending='download'})}return diary(key)},
+ list:async()=>{const key=token?.[0];window.calls.push(['list',key]);if(rosterCloud)return capacityPeers();window.listCounts??={};window.listCounts[key]=(window.listCounts[key]||0)+1;if(key==='A'&&fixture==='switch-list'&&window.listCounts[key]===2){await new Promise(resolve=>{window.releasePending=resolve;window.pending='list'})}if(key==='B'&&fixture==='invalid-reconnect')throw Error('Synthetic B validation failure');const suffix=installSuffix(await getInstallId());return [{name:'дневник-Old'+key+'-'+suffix+'.json',modified:1,size:100},{name:peer(key),modified:2,size:100}]},
+ download:async name=>{const key=token?.[0];window.calls.push(['download',key,name]);if(rosterCloud)return diary(name===peer('A')?'A':'B');if(key==='A'&&!held&&['switch-download','disconnect-download','late-error','invalid-reconnect','pending-download'].includes(fixture)){held=true;await new Promise((resolve,reject)=>{window.releasePending=()=>fixture==='late-error'?reject(Error('Synthetic late A error')):resolve();window.pending='download'})}return diary(key)},
  upload:async(name,text)=>{const key=token?.[0];if(!key)throw Error('Synthetic disconnected');window.uploads.push({key,name,diary:JSON.parse(text)});if(key==='A'&&!held&&['switch-upload','pending-upload','same-token-upload','return-token-upload','late-upload-error'].includes(fixture)){held=true;await new Promise((resolve,reject)=>{window.releasePending=()=>fixture==='late-upload-error'?reject(Error('Synthetic late upload error')):resolve();window.pending='upload'})}window.completedUploads.push({key,name,diary:JSON.parse(text)})},
  remove:async name=>{window.removals.push({key:token?.[0],name})}};
-const backup={...webPlatform.backup,canReadSources:()=>fixture.startsWith('sources'),sources:async()=>{window.sourceCalls=(window.sourceCalls||0)+1;if(window.sourceFailure)throw Error('Synthetic source failure');if(window.holdSources)await new Promise(resolve=>{window.releaseSource=resolve;window.pending='sources'});return[]}};
+const backup={...webPlatform.backup,canReadSources:()=>fixture.startsWith('sources')||fixture==='capacity-local',sources:async()=>{if(fixture==='capacity-local')return capacityPeers();window.sourceCalls=(window.sourceCalls||0)+1;if(window.sourceFailure)throw Error('Synthetic source failure');if(window.holdSources)await new Promise(resolve=>{window.releaseSource=resolve;window.pending='sources'});return[]},readSource:async id=>diary(id)};
 installPlatform({...webPlatform,kind:'native',cloud,backup});
 window.addLocal=(id='local-new')=>putMedicine({id,name:'Synthetic new local medicine',dose:'',left:9,expires:null});
 const initial={...DEFAULT_SETTINGS,people:[{id:'local-person',name:'Synthetic local'}],activePerson:'local-person',onboarded:true};
-function Harness(){const[settings,setSettings]=useState(initial);const family=useFamilySync({ready:!fixture.startsWith('sources'),settings,onSettings:setSettings,onChanged:async people=>{if(people)setSettings(s=>({...s,people}))}});window.actions={connect:family.cloud.connect,disconnect:family.cloud.disconnect,sync:family.syncNow};window.state={busy:family.busy,connected:family.cloud.connected,error:family.cloud.error,lastAt:family.lastAt,people:settings.people,log:family.lastLog,unreadable:family.unreadable};return <output>{JSON.stringify(window.state)}</output>}
+if(fixture.startsWith('capacity-'))initial.people.push(...Array.from({length:6},(_,i)=>({id:'local-'+i,name:'Synthetic '+i})));
+if(fixture==='deleted-cloud')initial.people.push({id:'person-B',name:'Synthetic B'});
+if(fixture==='legacy-conflict-cloud'){initial.people=[{id:'p1',name:'Synthetic local'}];initial.activePerson='p1'}
+function Harness(){const[settings,setSettings]=useState(initial);const family=useFamilySync({ready:!fixture.startsWith('sources'),settings,onSettings:setSettings,onChanged:async people=>{if(people)setSettings(s=>({...s,people}))}});window.actions={connect:family.cloud.connect,disconnect:family.cloud.disconnect,sync:family.syncNow};window.state={busy:family.busy,connected:family.cloud.connected,error:family.cloud.error,lastAt:family.lastAt,people:settings.people,log:family.lastLog,unreadable:family.unreadable};return (rosterCloud||fixture==='capacity-local')?<FamilyScreen family={family} target={null} onChooseTarget={()=>{}} onOpenBackup={()=>{}} busy={false} onBack={()=>{}}/>:<output>{JSON.stringify(window.state)}</output>}
 window.readDiary=async()=>({medicines:await getAllMedicines(),tombstones:await getAllTombstones(),labs:await getAllLabs()});
 window.summary=fields=>describeMerge({...emptyMergeLog(),...fields});
-void saveSettings(initial).then(()=>createRoot(document.getElementById('root')).render(<StrictMode><Harness/></StrictMode>));`
+void saveSettings(initial).then(async()=>{
+ if(fixture==='deleted-cloud')Object.assign(initial,await platform().storage.deletePerson('person-B',initial));
+ createRoot(document.getElementById('root')).render(<StrictMode><Harness/></StrictMode>);
+});`
+const output=process.env.EVIDENCE_DIR??'reviews/evidence/family-sync-session'
 const bundle=(await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,format:'iife',jsx:'automatic',logLevel:'error'})).outputFiles[0].text
 const browser=await chromium.launch(),checks=[],failures=[]
 const scenarios=['switch-list','switch-download','disconnect-download','late-error','invalid-reconnect','switch-upload','pending-download','pending-upload','same-token-upload','return-token-upload','late-upload-error']
@@ -90,6 +100,32 @@ try{for(const scenario of scenarios){
   checks.push(scenario);console.log('ok',scenario)
  }catch(error){failures.push({scenario,error:String(error),errors});console.log('FAIL',scenario,String(error).split('\n')[0])}finally{await ctx.close()}
 }
+for(const scenario of ['capacity-local','capacity-cloud','deleted-cloud','legacy-conflict-cloud']){
+ const ctx=await browser.newContext({hasTouch:true}),page=await ctx.newPage(),errors=[]
+ page.setDefaultTimeout(8000);page.on('pageerror',error=>errors.push(String(error)))
+ await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<div id="root"></div><script>window.fixture='+JSON.stringify(scenario)+'</script><script>'+bundle.replaceAll('</script','<\\/script')+'</script>'}))
+ try{
+  await page.goto('https://sync-session.invalid');await page.waitForFunction(()=>!!window.actions)
+  if(scenario!=='capacity-local')await page.evaluate(()=>window.actions.connect('A'.repeat(24)))
+  const deleted=scenario==='deleted-cloud'
+  const legacyConflict=scenario==='legacy-conflict-cloud'
+  const initialCount=deleted||legacyConflict?1:7
+  const message=deleted?'профиль, удалённый на этом устройстве':legacyConflict?'кому принадлежит старый профиль':'в дневнике станет больше 8 профилей'
+  const alert=page.getByRole('alert').filter({hasText:message})
+  await alert.waitFor();await page.waitForFunction(()=>!window.state.busy)
+  if(!deleted)assert.match(await alert.textContent(),/Файл «дневник-peer-bbb222.json»/)
+  const failed=await page.evaluate(async()=>({state:window.state,diary:await window.readDiary(),uploads:window.uploads,removals:window.removals}))
+  assert.equal(failed.state.people.length,initialCount);assert.equal(failed.state.lastAt,null);assert.equal(failed.state.log,null)
+  assert.deepEqual(failed.diary.medicines,[]);assert.deepEqual(failed.uploads,[]);assert.deepEqual(failed.removals,[])
+  await page.evaluate(()=>{window.removeOverflow=true;return window.actions.sync()})
+  await alert.waitFor({state:'detached'})
+  const recovered=await page.evaluate(async()=>({state:window.state,diary:await window.readDiary(),uploads:window.uploads}))
+  assert.equal(recovered.state.people.length,initialCount+1);assert.ok(recovered.state.lastAt)
+  assert.deepEqual(recovered.diary.medicines.map(m=>m.id),['remote-A'])
+  assert.equal(recovered.uploads.length,scenario==='capacity-local'?0:1)
+  assert.deepEqual(errors,[]);checks.push(scenario);console.log('ok',scenario)
+ }catch(error){failures.push({scenario,error:String(error),errors});console.log('FAIL',scenario,String(error).split('\n')[0])}finally{await ctx.close()}
+}
 for(const scenario of ['sources-lock','sources-error']){
  const ctx=await browser.newContext({hasTouch:true}),page=await ctx.newPage(),errors=[]
  page.setDefaultTimeout(8000);page.on('pageerror',error=>errors.push(String(error)))
@@ -118,4 +154,4 @@ for(const [fields,expected] of [[{addedLabs:1},'анализов: 1'],[{updatedL
  try{assert.equal(text,expected);checks.push({fields,text})}catch(error){failures.push({fields,error:String(error)});console.log('FAIL summary',fields)}
 }await ctx.close()
 }finally{await browser.close()}
-mkdirSync('reviews/evidence/family-sync-session',{recursive:true});writeFileSync('reviews/evidence/family-sync-session/checks.json',JSON.stringify({checks,failures},null,2));console.log({checks:checks.length,failures:failures.length});process.exitCode=failures.length?1:0
+mkdirSync(output,{recursive:true});writeFileSync(`${output}/checks.json`,JSON.stringify({checks,failures},null,2));console.log({checks:checks.length,failures:failures.length});process.exitCode=failures.length?1:0

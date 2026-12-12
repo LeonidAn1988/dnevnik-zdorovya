@@ -30,6 +30,8 @@ export function run() {
   check('минимум и максимум', d.min === 120 && d.max === 160)
   check('стандартное отклонение', близко(d.sd, 15.81), String(d.sd))
   check('пустой ряд — null', describe([]) === null)
+  const большойРяд = describe(Array.from({ length: 200_000 }, (_, i) => i))
+  check('крайние значения большого ряда без распаковки в аргументы', большойРяд.min === 0 && большойРяд.max === 199_999 && большойРяд.avg === 99_999.5)
 
   const s = summarize(ряд, 135, 85)
   check('число измерений', s.count === 5)

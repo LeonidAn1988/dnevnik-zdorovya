@@ -4,6 +4,7 @@ import { FormDraftNotice } from './FormDraftNotice'
 import type { DoseStage, IntakeSlot, Medicine, Person, Regimen, Rhythm } from '../types'
 import { formatTime, normalizeTimes, parseTime, stageOn, courseEndDay } from '../logic/medicines'
 import { normalizeRhythm } from '../logic/rhythm'
+import { distinctName } from '../logic/people'
 import { daysLeftOf, describeEnd, endsAfter, formatDay, lengthOf, regimenFinished } from '../logic/regimen'
 import { unitsOf, doseUnit, doseUnitOf, stockUnitOf, UNIT_LABELS } from '../logic/units'
 import { NumberField } from './NumberField'
@@ -178,6 +179,10 @@ export function RegimenForm({
   const draftKey = `regimen:${regimen ? `existing:${regimen.id}` : repeatFromId ? `repeat:${repeatFromId}` : `new:${activePerson}:${medicineId ?? 'choose'}`}`
   const draft = useFormDraft(draftKey, initial ?? null)
   const [кому, setКому] = draft.field('кому', initial?.person || activePerson)
+  // После семейного обмена в черновике может остаться отсутствующий человек.
+  // Даже если остался всего один профиль, переназначать ему курс без выбора нельзя.
+  const владелец = people.find(p => p.id === кому)
+  const нетПрофиля = 'Выбранного человека больше нет в дневнике. Выберите профиль заново или отмените назначение.'
   useLayoutEffect(() => {
     onOwnerChange?.(кому)
     return () => onOwnerChange?.(null)
@@ -260,7 +265,7 @@ export function RegimenForm({
   async function submit(event: React.FormEvent) {
     event.preventDefault()
     if (writing.current) return
-    if (draft.conflict) return
+    if (draft.conflict || !владелец) return
     if (medicineQuery.trim()) {
       setError('Выберите препарат из результатов поиска или очистите поиск, чтобы оставить прежний выбор.')
       return
@@ -316,7 +321,7 @@ export function RegimenForm({
         bindingUpdatedAt: scheduleVersion,
         id: regimen?.id ?? '',
         medicineId: коробка.id,
-        person: people.length > 1 ? кому : (initial?.person ?? activePerson),
+        person: владелец.id,
         perDay: numberOrNull(perDay),
         startedAt: fromDate,
         doseUnit: selectedUnit,
@@ -366,8 +371,9 @@ export function RegimenForm({
     <h3 ref={reviewHeading} tabIndex={-1}>Проверьте приём</h3>
     <p className="muted">Пока курс не сохранён. Проверьте человека и назначение.</p>
     {draft.conflict && <div role="alert" className="pill__alert pill__alert--critical">Исходный курс изменился. Вернитесь к назначению, чтобы сверить изменения.</div>}
+    {!владелец && <div role="alert" className="pill__alert pill__alert--critical">{нетПрофиля}</div>}
     <dl className="course-review__facts">
-      <div><dt>Кто принимает</dt><dd>{people.find(p => p.id === кому)?.name || 'Я'}</dd></div>
+      <div><dt>Кто принимает</dt><dd>{владелец ? distinctName(people, владелец) : 'Профиль недоступен'}</dd></div>
       <div><dt>Препарат</dt><dd>{коробка.name} {коробка.dose}</dd></div>
       <div><dt>Когда и сколько</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности. Плановых напоминаний не будет.' : plan.length ? plan.map((stage, index) => `Этап ${index + 1}: ${stage.days === null ? 'без срока' : stage.days + ' дней'}, ${stage.times?.join(', ') || times.join(', ')}, по ${stage.perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, stage.perTime)}`).join('; ') : `${times.join(', ')} · по ${perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, Number(perTime.replace(',', '.')))}`}</dd></div>
       <div><dt>Дни приёма</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности' : describeRhythm(rhythm) || 'Каждый день'}{scheduleMode === 'scheduled' && rhythm ? `. ${describeUpcoming(rhythm, fromDate)}` : ''}</dd></div>
@@ -376,7 +382,7 @@ export function RegimenForm({
       <div><dt>Начало и срок</dt><dd>{formatDay(fromDate)} · {plan.length ? 'по этапам выше' : бессрочно ? 'без ограничения срока' : `${длина} дней, до ${endsAt ? formatDay(endsAt) : '—'}`}</dd></div>
     </dl>
     {error && <div className="pill__alert pill__alert--critical" role="alert">{error}</div>}
-    <button type="submit" className="btn btn--primary" disabled={busy || draft.conflict}>{busy ? 'Сохраняю…' : scheduleMode === 'as-needed' ? 'Сохранить приём' : 'Добавить в расписание'}</button>
+    <button type="submit" className="btn btn--primary" disabled={busy || draft.conflict || !владелец}>{busy ? 'Сохраняю…' : scheduleMode === 'as-needed' ? 'Сохранить приём' : 'Добавить в расписание'}</button>
     <button type="button" className="btn" disabled={busy} onClick={onEditReview}>Изменить назначение</button>
     <button type="button" className="btn" disabled={busy} onClick={() => { draft.clear(); onCancel() }}>Отмена</button>
   </form>
@@ -395,7 +401,7 @@ export function RegimenForm({
       {/* Кнопки закреплены сверху — как в форме препарата: экран длинный, и
           «Сохранить» внизу приходилось бы искать прокруткой. */}
       <div className="row form-actions--top">
-        <button type="submit" className={окончен ? "btn" : "btn btn--primary"} disabled={busy || draft.conflict || !коробка}>
+        <button type="submit" className={окончен ? "btn" : "btn btn--primary"} disabled={busy || draft.conflict || !коробка || !владелец}>
           {окончен ? 'Сохранить правки' : guided ? 'Проверить назначение' : 'Сохранить'}
         </button>
         <button type="button" className="btn" onClick={() => { draft.clear(); onCancel() }} disabled={busy}>
@@ -429,18 +435,19 @@ export function RegimenForm({
       {/* Кто принимает — вторым и только когда людей больше одного. Ошибиться
           человеком легко, а найти ошибку потом трудно: курс просто не
           показывается тому, кто его ищет. */}
-      {people.length > 1 && (
+      {(people.length > 1 || !владелец) && (
         <div>
           <div className="tile__label" style={{ marginBottom: 'var(--space-2)' }}>
             Кто принимает
           </div>
+          {!владелец && <div role="alert" className="pill__alert pill__alert--critical">{нетПрофиля}</div>}
           <div className="segmented segmented--fill segmented--chips" role="group" aria-label="Кто принимает">
             {/* `type="button"` обязателен: кнопка внутри формы без него —
                 отправка, и нажатие на имя человека сохраняло и закрывало
                 форму вместо того, чтобы выбрать его. */}
-            {people.map((person, index) => (
+            {people.map(person => (
               <button key={person.id} type="button" aria-pressed={кому === person.id} onClick={() => setКому(person.id)}>
-                {person.name || `Человек ${index + 1}`}
+                {distinctName(people, person)}
               </button>
             ))}
           </div>

@@ -471,7 +471,6 @@ export function Sync({
           log={log}
           person={person?.id ?? null}
           deviceUser={person?.deviceUser ?? null}
-          device={device?.id}
         />
       )}
 

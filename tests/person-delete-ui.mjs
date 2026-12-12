@@ -14,12 +14,12 @@ import App from './src/App';
 import {DEFAULT_SETTINGS} from './src/db/store';
 import {installPlatform} from './src/platform/ports';
 import {webPlatform} from './src/platform/web';
-import {personDeletionBlockers} from './src/ui/People';
+import {personDeletionBlockers} from './src/logic/people';
 window.testBlockers=personDeletionBlockers;
 installPlatform({...webPlatform,storage:{...webPlatform.storage,
- allMeasurements:async()=>{
+ deletePerson:async(...args)=>{
    if(window.rejectReads) throw new Error('Не удалось проверить записи. Повторите попытку.');
-   return webPlatform.storage.allMeasurements();
+   return webPlatform.storage.deletePerson(...args);
  }
 },reminders:{...webPlatform.reminders,isSupported:()=>false}});
 (async()=>{

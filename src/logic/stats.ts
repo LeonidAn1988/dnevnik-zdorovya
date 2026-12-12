@@ -6,10 +6,15 @@ import { dayPart, glucoseCeiling, isWithinTarget, type DayPart, type GlucoseTarg
 
 const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length
 
-function sd(values: number[]): number {
-  if (values.length < 2) return 0
-  const m = mean(values)
-  return Math.sqrt(values.reduce((acc, v) => acc + (v - m) ** 2, 0) / (values.length - 1))
+function bounds<T>(items: readonly T[], valueOf: (item: T) => number) {
+  let min = Infinity
+  let max = -Infinity
+  for (const item of items) {
+    const value = valueOf(item)
+    min = Math.min(min, value)
+    max = Math.max(max, value)
+  }
+  return { min, max }
 }
 
 /** Описательная статистика одного числового ряда — общая для давления и сахара. */
@@ -22,8 +27,11 @@ export interface Series {
 }
 
 export function describe(values: number[]): Series | null {
-  if (values.length === 0) return null
-  return { count: values.length, avg: mean(values), min: Math.min(...values), max: Math.max(...values), sd: sd(values) }
+  const count = values.length
+  if (!count) return null
+  const avg = mean(values)
+  const sd = count < 2 ? 0 : Math.sqrt(values.reduce((sum, value) => sum + (value - avg) ** 2, 0) / (count - 1))
+  return { count, avg, ...bounds(values, value => value), sd }
 }
 
 /** Группировка по календарным дням — база для линий тренда в обоих дневниках. */
@@ -110,6 +118,7 @@ function aggregate(readings: BpReading[]): Aggregate {
 
 export function summarize(readings: BpReading[], targetSys: number, targetDia: number): Summary | null {
   if (readings.length === 0) return null
+  const period = bounds(readings, reading => reading.ts)
 
   const sysStats = describe(readings.map((r) => r.sys))!
   const diaStats = describe(readings.map((r) => r.dia))!
@@ -146,8 +155,8 @@ export function summarize(readings: BpReading[], targetSys: number, targetDia: n
     movCount: readings.filter((r) => r.mov).length,
     byDayPart,
     morningEveningDelta: morning && evening ? morning.sys - evening.sys : null,
-    firstTs: Math.min(...readings.map(r => r.ts)),
-    lastTs: Math.max(...readings.map(r => r.ts)),
+    firstTs: period.min,
+    lastTs: period.max,
   }
 }
 
@@ -213,6 +222,7 @@ export interface GlucoseSummary {
 
 export function summarizeGlucose(readings: GlucoseReading[], targets: GlucoseTargets): GlucoseSummary | null {
   if (readings.length === 0) return null
+  const period = bounds(readings, reading => reading.ts)
   const stats = describe(readings.map((r) => r.mmol))!
 
   const byContext: Partial<Record<GlucoseContext, Series>> = {}
@@ -238,8 +248,8 @@ export function summarizeGlucose(readings: GlucoseReading[], targets: GlucoseTar
     lowCount: readings.filter((r) => r.mmol < targets.low).length,
     highCount: readings.filter((r) => r.mmol >= glucoseCeiling(r.context, targets)).length,
     byContext,
-    firstTs: Math.min(...readings.map(r => r.ts)),
-    lastTs: Math.max(...readings.map(r => r.ts)),
+    firstTs: period.min,
+    lastTs: period.max,
   }
 }
 

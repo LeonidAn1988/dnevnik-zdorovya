@@ -10,12 +10,14 @@
  * Проверяется весь путь, а не одна функция: удаление, попытка записать то же
  * самое заново, перенос надгробий в копию и применение чужих надгробий.
  */
-import { IDBFactory } from 'fake-indexeddb'
+import assert from 'node:assert/strict'
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb'
 import {
   installWebPlatform,
   useIndexedDbFactory,
   getAllMeasurements,
   putMeasurements,
+  addNewMeasurements,
   deleteMeasurement,
   getAllMedicines,
   putMedicine,
@@ -95,6 +97,33 @@ export async function run() {
   await deleteMeasurement('d1-300')
   await putMeasurements([измерение('d1-300', 300_000)])
   check('чужое надгробие тоже держит', !(await getAllMeasurements()).some((m) => m.id === 'd1-300'))
+
+  useIndexedDbFactory(new IDBFactory())
+  const deleted = измерение('deleted', 100_000)
+  const existing = измерение('existing', 200_000)
+  const first = { ...измерение('concurrent', 300_000), sys: 121, person: 'a', updatedAt: 42 }
+  const duplicate = { ...first, sys: 147, person: 'b' }
+  await putMeasurements([deleted, existing])
+  await deleteMeasurement(deleted.id)
+  const [firstImport, secondImport] = await Promise.all([
+    addNewMeasurements([deleted, { ...existing, sys: 166 }, first, duplicate], false),
+    addNewMeasurements([duplicate]),
+  ])
+  assert.deepEqual(firstImport, [first])
+  assert.deepEqual(secondImport, [])
+  assert.deepEqual((await getAllMeasurements()).map(({ id, sys, person }) => [id, sys, person]),
+    [[existing.id, 130, undefined], [first.id, 121, 'a']])
+
+  const originalAdd = IDBObjectStore.prototype.add
+  IDBObjectStore.prototype.add = function (item) {
+    if (item.id === 'abort') throw new DOMException('Synthetic quota failure', 'QuotaExceededError')
+    return originalAdd.call(this, item)
+  }
+  try {
+    await assert.rejects(addNewMeasurements([измерение('before-abort', 400_000), измерение('abort', 500_000)]), /Synthetic quota failure/)
+    assert.equal((await getAllMeasurements()).length, 2)
+  } finally { IDBObjectStore.prototype.add = originalAdd }
+  console.log('  ok   импорт считает зафиксированные вставки и сохраняет первые записи, надгробия и целостность партии')
 
   return failures
 }

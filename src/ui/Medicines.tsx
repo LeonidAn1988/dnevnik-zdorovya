@@ -231,20 +231,9 @@ export function TodayCard({
    * диабетика это двойная доза.
    */
   const ждут = rows.filter((r) => !r.medicine.autoDeduct)
-  const byPart = new Map<DayPart, typeof rows>()
-  for (const row of rows) {
-    const part = partOfDay(row.slot.time)
-    if (!part) continue
-    byPart.set(part, [...(byPart.get(part) ?? []), row])
-  }
-  const isAvailable = (row: typeof rows[number]) => {
-    if (row.medicine.autoDeduct || row.slot.takenAt !== null) return false
-    const part = partOfDay(row.slot.time)
-    if (!part) return false
-    const partRows = byPart.get(part) ?? []
-    const firstTime = partRows.map((item) => item.slot.time).sort()[0]
-    return partWindowOpen(startOfDay(currentNow), firstTime, currentNow)
-  }
+  const isAvailable = (row: typeof rows[number]) =>
+    !row.medicine.autoDeduct && row.slot.takenAt === null &&
+    partWindowOpen(startOfDay(currentNow), row.slot.time, currentNow)
   const доступно = modern ? ждут.filter(isAvailable) : ждут.filter((r) => r.slot.takenAt === null)
   const позже = modern ? ждут.filter((row) => row.slot.takenAt === null && !доступно.includes(row) && !row.slot.overdue) : []
   const left = modern ? доступно.length : ждут.filter((r) => r.slot.takenAt === null).length

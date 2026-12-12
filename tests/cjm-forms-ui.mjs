@@ -320,13 +320,17 @@ try {
     await page.waitForFunction(() => document.querySelector('input[type="time"]')?.value === '')
     assert.equal(await page.getByRole('button', { name: 'Утро 08:00' }).getAttribute('aria-pressed'), 'false')
   })
-  await test('CJM03 initial Intake provides a direct action, rest days do not request a new schedule', async page => {
+  await test('CJM03 initial Intake offers a direct action and a rest day is identified separately', async page => {
+    const addIntake = page.getByRole('button', { name: 'Добавить приём', exact: true })
+    const firstIntakeHint = page.getByText('Назначьте приём: выберите препарат из общей аптечки или добавьте новый.', { exact: true })
     await page.evaluate(() => window.runIntake(true))
-    await page.getByRole('button', { name: 'Добавить препарат и расписание' }).click()
+    await firstIntakeHint.waitFor()
+    await addIntake.click()
     assert.equal(await page.evaluate(() => window.addClicked), true)
     await page.evaluate(() => window.runIntake(false))
     await page.getByText('На этот день приёмов нет.', { exact: true }).waitFor()
-    assert.equal(await page.getByRole('button', { name: 'Добавить препарат и расписание' }).count(), 0)
+    assert.equal(await firstIntakeHint.count(), 0)
+    assert.equal(await addIntake.count(), 1)
   })
   console.log(`${checks.length} targeted CJM form checks passed`)
 } finally { await browser.close() }

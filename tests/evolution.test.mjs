@@ -25,6 +25,41 @@ export async function run() {
   check('дробные остатки и новая упаковка не округляются до целых',()=>{assert.equal(api.setLeft(liquid,0.4,now).left,0.4);assert.equal(api.addPack({...liquid,left:0},[],now,2.5).left,2.5)})
   check('покупки без курса отсутствуют',()=>assert.equal(api.restockList([{box:{...box,left:0},intakes:[]}],now).length,0))
   const timer=api.createMealTimer(course,box.name,'eat',day(1,8),[])
+  check('передача курса отменяет старый таймер, возврат курса его не возобновляет', () => {
+    const start = day(1, 8)
+    for (const kind of ['dose', 'eat']) {
+      const a = { ...course, meal: kind === 'dose' ? 'after' : 'before' }
+      const b = { ...a, person: 'p2' }
+      const create = (owner, timers) => api.createMealTimer(owner, box.name, kind, start, timers, start, start)
+      const first = create(a, [])
+      const other = create({ ...a, id: 'other' }, [first])
+      const second = create(b, [first, other])
+      assert.equal(second.person, b.person)
+      assert.notEqual(second.id, first.id)
+      const moved = api.reconcileMealTimers([first, other, second], [b], undefined, start + 1)
+      assert.equal(moved[0].cancelledAt, start + 1)
+      assert.equal(moved[1], other)
+      assert.equal(moved[2], second)
+      assert.equal(create(b, moved).id, second.id)
+      const returned = api.reconcileMealTimers(structuredClone(moved), [a], undefined, start + 2)
+      assert.deepEqual(returned.map(t => t.cancelledAt), [start + 1, undefined, start + 2])
+      assert.ok(!returned.some(t => t.id === create(a, returned).id))
+      assert.equal(api.reconcileMealTimers(returned, [a], undefined, start + 3), returned)
+      assert.equal(first.cancelledAt, undefined)
+    }
+  })
+  check('объединение профилей сохраняет единственный отсчёт и адресует его выжившему профилю', () => {
+    const merged = { old: 'p' }
+    const old = { ...course, person: 'old' }
+    const prior = api.createMealTimer(old, box.name, 'eat', now, [], now, now)
+    const [active] = api.reconcileMealTimers([prior], [course], merged, now + 1)
+    assert.deepEqual(active, { ...prior, person: course.person })
+    assert.equal(api.timerReminder(active).person, course.person)
+    assert.equal(api.createMealTimer(course, box.name, 'eat', now + 2, [active], now, now).id, prior.id)
+    // Merge updates settings before React refreshes its courses.
+    assert.deepEqual(api.reconcileMealTimers([prior], [old], merged, now + 1), [active])
+    assert.equal(api.reconcileMealTimers([prior], [{...course, person: 'p2'}], merged, now + 2)[0].cancelledAt, now + 2)
+  })
   check('таймер до еды отсчитывается от факта приёма',()=>assert.equal(timer.dueAt,day(1,8)+20*60000))
   check('повторное нажатие для того же факта не дублирует таймер',()=>assert.equal(api.createMealTimer(course,box.name,'eat',day(1,8)+1000,[timer],day(1,8)).id,timer.id))
   check('повтор факта одной дозы не создаёт второй таймер и не сдвигает интервал',()=>{const t=api.createMealTimer(course,box.name,'eat',day(1,8),[],day(1,8),day(1,7));assert.equal(api.createMealTimer(course,box.name,'eat',day(1,8)+1000,[t],day(1,8)+1000,day(1,7)).id,t.id);assert.equal(api.createMealTimer(course,box.name,'eat',day(1,9),[t],day(1,8),day(1,7)).id,t.id)})

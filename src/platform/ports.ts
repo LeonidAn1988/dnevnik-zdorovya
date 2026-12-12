@@ -15,6 +15,8 @@ import type { DiskFile } from '../logic/yandex'
 import type { ImportResult } from '../logic/io'
 import type { RestoreResult } from '../logic/restore'
 import type { Diary, Incoming, MergeResult } from '../logic/merge'
+import type { CgmHistory, CgmImportPreview, CgmImportResult } from '../cgm/juggluco'
+import type { CgmSeriesInfo, CgmWindow } from '../cgm/archive'
 
 // ── Bluetooth ──────────────────────────────────────────────────────────────
 
@@ -114,12 +116,23 @@ export interface BluetoothPort {
 // ── хранилище ──────────────────────────────────────────────────────────────
 
 export interface StoragePort {
+  /** Read-only. A reviewed import repeats this comparison in the write transaction. */
+  previewCgmHistory(person: string, history: CgmHistory): Promise<CgmImportPreview>
+  importCgmHistory(person: string, history: CgmHistory, expected: CgmImportPreview): Promise<CgmImportResult>
+  countCgmSamples(person: string): Promise<number>
+  /** Latest series first. A missing profile has no visible series. */
+  listCgmSeries(person: string): Promise<CgmSeriesInfo[]>
+  /** A missing, foreign, or replaced series is null. An owned series can have no points in the window. */
+  readCgmSeries(person: string, sensor: string, window: CgmWindow, expectedReference?: string): Promise<CgmHistory | null>
+  /** Only delete the exact set of series and counts shown for confirmation. */
+  clearCgmHistory(person: string, expected: readonly CgmSeriesInfo[]): Promise<void>
+
   /** Restore a backup in one transaction, including settings and photo deletion. */
   restoreBackup(incoming: ImportResult, fallback: Settings): Promise<RestoreResult>
   /** One coherent snapshot, including people from the same transaction. */
   readDiary(fallback: Pick<Settings, 'people' | 'mergedPeople'>): Promise<Diary>
   /** Read/merge/write atomically; null means cancelled before applying. */
-  mergeFamily(incoming: Incoming, fallback: Pick<Settings, 'people' | 'mergedPeople'>, isCurrent?: () => boolean): Promise<MergeResult | null>
+  mergeFamily(incoming: Incoming | Incoming[], fallback: Pick<Settings, 'people' | 'mergedPeople'>, isCurrent?: () => boolean): Promise<MergeResult | null>
   /**
    * Идентификатор этой установки приложения.
    *
@@ -141,9 +154,16 @@ export interface StoragePort {
    * только на одном пути — восстановлении из копии, где отметка приходит из
    * файла: пометив старую копию сегодняшним числом, приложение сделало бы её
    * свежее местных правок.
+   *
+   * `expected` — снимок одного измерения на момент открытия редактора.
+   * Проверка снимка и запись должны пройти в одной транзакции. При конфликте
+   * или исчезновении измерения правка отклоняется.
    */
-  putMeasurements(items: Measurement[], stamp?: boolean, requireWrite?: boolean): Promise<void>
-  deleteMeasurement(id: string): Promise<void>
+  putMeasurements(items: Measurement[], stamp?: boolean, requireWrite?: boolean, expected?: Measurement): Promise<void>
+  /** Insert missing, non-deleted measurements and return only committed inserts. */
+  addNewMeasurements(items: Measurement[], stamp?: boolean): Promise<Measurement[]>
+  /** Из редактора удаляем только показанную версию, проверяя и владельца кнопки прибора. */
+  deleteMeasurement(id: string, expected?: Measurement, owner?: string): Promise<void>
   /**
    * Вернуть измерение под устойчивым новым внутренним ID, сохранив старое
    * удаление. Иначе уже отправленный семье tombstone удалит его повторно.
@@ -177,8 +197,10 @@ export interface StoragePort {
   clearMeasurements(): Promise<void>
   loadSettings(): Promise<Partial<Settings> | undefined>
   saveSettings(settings: Settings): Promise<void>
-  /** Family identity changes commit records, deletion markers and settings atomically. */
-  mergePeopleData(data: { settings: Settings; measurements: Measurement[]; regimens: Regimen[]; labs: LabTest[]; removed: string[] }): Promise<void>
+  /** Check owned data and remove an empty profile in one write transaction. */
+  deletePerson(person: string, fallback: Settings): Promise<Settings>
+  /** Resolve ownership from current records and commit the identity change atomically. */
+  mergePeopleData(change: { loser: string; winner: string; dropMeasurements?: boolean }, fallback: Settings): Promise<Settings>
 
   allMedicines(): Promise<Medicine[]>
   /** `stamp` — как у измерений: ложно только при восстановлении из копии. */

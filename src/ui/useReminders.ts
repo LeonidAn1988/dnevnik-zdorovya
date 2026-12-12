@@ -13,6 +13,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { MeasureSubject } from '../logic/course'
+import { distinctName, MAX_PEOPLE } from '../logic/people'
 import { MAX_LABS_PER_PERSON, planReminders, snoozeIsRelevant, type LabSubject } from '../logic/reminders'
 import type { Reminder, ReminderAction } from '../platform/ports'
 import { platform } from '../platform/ports'
@@ -74,7 +75,10 @@ export function useReminders({
    */
   // Человек берётся из самого курса: коробка с 0.27.0 ничья.
   const personOf = (приём: Dosing): string | null => (people.length <= 1 ? null : приём.person)
-  const personName = (id: string): string | null => people.find((p) => p.id === id)?.name?.trim() || null
+  const personName = (id: string): string | null => {
+    const owner = people.find(p => p.id === id)
+    return owner && people.length > 1 ? distinctName(people, owner) : null
+  }
   const acceptsPerson = (id?: string | null) => id
     ? people.some(p => p.id === id) && (selectedPeople === undefined || selectedPeople.includes(id))
     : people.length === 1 ? selectedPeople === undefined || selectedPeople.includes(people[0].id)
@@ -143,6 +147,11 @@ export function useReminders({
     const reminders = platform().reminders
     if (!reminders.isSupported()) return
 
+    // Older backups could keep more profiles than fit into reminder IDs.
+    // Preserve roster order and use the existing slots without aliasing IDs.
+    const расписаниеЛюдей = new Set(people.slice(0, MAX_PEOPLE).map(p => p.id))
+    const принимаетРасписание = (id?: string | null) => acceptsPerson(id) && (!id || расписаниеЛюдей.has(id))
+
     // Оба рода — одним набором и одним бюджетом. Раздельно ставить нельзя:
     // плагин снимает всё, чего нет в поданном массиве, и второй вызов стёр бы
     // первый. Напоминания об измерении включаются своим переключателем, а не
@@ -152,7 +161,7 @@ export function useReminders({
     const анализы: LabSubject[] = []
     const счётчик = new Map<string, number>()
     for (const test of labs) {
-      if (!acceptsPerson(test.owner)) continue
+      if (!принимаетРасписание(test.owner)) continue
       const место = people.findIndex((p) => p.id === test.owner)
       const номер = счётчик.get(test.owner) ?? 0
       счётчик.set(test.owner, номер + 1)
@@ -164,15 +173,15 @@ export function useReminders({
       анализы.push({
         test,
         person: test.owner,
-        name: people.length <= 1 ? null : (people.find((p) => p.id === test.owner)?.name ?? null),
+        name: personName(test.owner),
         index: место >= 0 ? место : 0,
         testIndex: номер,
       })
     }
 
     const planInput = {
-      medicines: enabled ? medicines.filter(m => acceptsPerson(m.person)) : [],
-      subjects: subjects.filter(s => acceptsPerson(s.person)),
+      medicines: enabled ? medicines.filter(m => принимаетРасписание(m.person)) : [],
+      subjects: subjects.filter(s => принимаетРасписание(s.person)),
       labs: enabled ? анализы : [],
       regimens,
       now: Date.now(),
@@ -200,7 +209,7 @@ export function useReminders({
       // Подробный текст обязан входить в слепок: смена дозировки не меняет ни
       // идентификатор, ни короткую строку с названиями, и без этого в
       // уведомлении осталась бы старая цифра.
-      wanted.map((item) => [item.id, item.at, item.title, item.body, item.details]),
+      wanted.map((item) => [item.id, item.at, item.title, item.body, item.details, item.person, item.kind, item.day, item.slot, item.markable]),
     ])
     let живо = true
     pending.current = pending.current.catch(() => undefined).then(async () => {
@@ -216,7 +225,7 @@ export function useReminders({
         }
         if (!живо) return
         await reminders.schedule(wanted, sound, key =>
-          acceptsPerson(key.person) && snoozeIsRelevant(planInput, key),
+          принимаетРасписание(key.person) && snoozeIsRelevant(planInput, key),
         )
         if (живо) applied.current = appliedSnapshot
       } catch {

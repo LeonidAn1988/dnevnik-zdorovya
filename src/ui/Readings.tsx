@@ -32,8 +32,8 @@ export function Readings({
   onUpdate,
 }: {
   readings: BpReading[]
-  onDelete?: (id: string) => void
-  onUpdate?: (reading: BpReading) => Promise<void>
+  onDelete?: (original: BpReading) => Promise<void>
+  onUpdate?: (reading: BpReading, expected: BpReading) => Promise<void>
 }) {
   const [editingId, setEditingId] = useState<string | null>(null)
 
@@ -111,11 +111,14 @@ export function Readings({
                   <tr data-editor="true" className="no-print">
                     <td colSpan={columns}>
                       <BpEditor
-                        onDelete={onDelete ? () => { setEditingId(null); onDelete(reading.id) } : undefined}
+                        onDelete={onDelete ? async original => {
+                          await onDelete(original)
+                          setEditingId(id => id === original.id ? null : id)
+                        } : undefined}
                         reading={reading}
                         onCancel={() => setEditingId(null)}
-                        onSave={async (next) => {
-                          await onUpdate(next)
+                        onSave={async (next, original) => {
+                          await onUpdate(next, original)
                           setEditingId(null)
                         }}
                       />

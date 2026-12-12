@@ -123,7 +123,8 @@ export async function run() {
   await check('чужая семейная копия не меняет современный стиль', () => {
     const local = { ...old, interfaceStyle: 'modern', people: [{ id: 'p-local', name: 'Леонид' }] }
     const incoming = { ...old, interfaceStyle: 'classic', people: [{ id: 'other', name: 'Отец' }] }
-    assert.deepEqual(mergeRestoredSettings(local, incoming), local)
+    const restored = mergeRestoredSettings(local, incoming)
+    assert.deepEqual(restored, { ...local, people: [...local.people, { ...incoming.people[0], deviceUser: undefined }] })
   })
   await check('предпочтение применяется до загрузки React и IndexedDB', () => {
     const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')

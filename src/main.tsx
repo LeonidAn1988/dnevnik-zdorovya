@@ -7,6 +7,7 @@ import './app.css'
 import './modern.css'
 import './styles/appearance-colors.css'
 import './styles/appearance.css'
+import './styles/cgm-demo.css'
 
 const native = Capacitor.isNativePlatform()
 

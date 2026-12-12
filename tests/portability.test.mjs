@@ -20,7 +20,7 @@ function dirname(path) {
 }
 
 /** Файлы ядра: всё, что обязано пережить смену платформы без правок. */
-const CORE = ['src/types.ts', 'src/ble/protocol.ts', 'src/ble/hem6232t.ts', 'src/ble/session.ts', 'src/logic', 'src/db']
+const CORE = ['src/types.ts', 'src/ble/protocol.ts', 'src/ble/hem6232t.ts', 'src/ble/session.ts', 'src/cgm', 'src/logic', 'src/db']
 
 /** Глобальные объекты среды, которых в ядре быть не должно. */
 const FORBIDDEN = [

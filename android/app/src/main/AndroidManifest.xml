@@ -64,6 +64,9 @@
             </intent-filter>
         </activity>
 
+        <!-- Internal timer only. No external glucose broadcasts or notification listener. -->
+        <receiver android:name=".cgm.CgmWakeReceiver" android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

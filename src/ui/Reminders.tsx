@@ -13,6 +13,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { HORIZON_DAYS, REPEAT_INTERVAL_MIN, REPEATS, reminderTimes, soundScreenHint } from '../logic/reminders'
+import { distinctName, MAX_PEOPLE } from '../logic/people'
 import { plural } from '../logic/plural'
 import { describeMeasurePlan, planTimes, type MeasureSubject } from '../logic/course'
 import type { Person, SoundScreen } from '../types'
@@ -60,8 +61,11 @@ export function Reminders({
     reminderPeople?: string[]
   }) => void
 }) {
-  const измерения = subjects.flatMap(subject => planTimes(subject.plan))
-  const описание = subjects.map(subject =>
+  const лишниеПрофили = people.slice(MAX_PEOPLE)
+  const безРасписания = new Set(лишниеПрофили.map(person => person.id))
+  const расписанияДавления = subjects.filter(subject => !subject.person || !безРасписания.has(subject.person))
+  const измерения = расписанияДавления.flatMap(subject => planTimes(subject.plan))
+  const описание = расписанияДавления.map(subject =>
     `${subject.name ? `${subject.name}: ` : ''}${describeMeasurePlan(subject.plan)}`).join('; ')
   const port = platform().reminders
   const supported = port.isSupported()
@@ -98,7 +102,7 @@ export function Reminders({
   const [canBypass, setCanBypass] = useState<boolean | null>(null)
   const [health, setHealth] = useState<ReminderHealth | null>(null)
 
-  const времена = reminderTimes(medicines)
+  const времена = reminderTimes(medicines.filter(medicine => !безРасписания.has(medicine.person)))
 
   // Уходя с экрана, снимаем оставшиеся пробные звонки: человек уже не
   // настраивает громкость, а телефон бы ещё звонил полминуты.
@@ -243,6 +247,7 @@ export function Reminders({
   )
 
   const noRecipients = people.length > 0 && selectedPeople.length === 0
+  const выбраннымНедоступноРасписание = лишниеПрофили.length > 0 && selectedPeople.length > 0 && selectedPeople.every(id => безРасписания.has(id))
   const audienceSettings = people.length > 0 && (family || noRecipients) ? (
     <fieldset className="stack" style={{ border: 0, padding: 0, margin: 'var(--space-4) 0', minWidth: 0 }}>
       <legend className="fact__label">Чьи напоминания получать</legend>
@@ -250,7 +255,7 @@ export function Reminders({
       <button className="btn btn--sm" type="button" onClick={() => onPatch({ reminderPeople: undefined })}>Все</button>
       {people.map(person => <label key={person.id} className="optrow__label" style={{ minHeight: 'var(--tap)', alignItems: 'center' }}>
         <input type="checkbox" checked={selectedPeople.includes(person.id)} onChange={event => onPatch({ reminderPeople: people.filter(p => p.id === person.id ? event.target.checked : selectedPeople.includes(p.id)).map(p => p.id) })} />
-        <span className="optrow__title">{person.name.trim() || 'Без имени'}</span>
+        <span className="optrow__title">{distinctName(people, person)}</span>
       </label>)}
       {selectedPeople.length === 0 && <p className="muted" role="status">Никто не выбран. Напоминания о лекарствах, измерениях и анализах, уведомления таймеров и предупреждения о запасе не придут.</p>}
     </fieldset>
@@ -283,6 +288,11 @@ export function Reminders({
       <div className="card__head">
         <h2>Напоминания</h2>
       </div>
+      {лишниеПрофили.length > 0 && <div role="status" style={{ marginBottom: 'var(--space-3)' }}>
+        <Banner tone="warning">
+          Для профилей {лишниеПрофили.map(person => distinctName(people, person)).join(', ')} напоминания о приёмах, давлении и анализах по расписанию недоступны. Телефон может поставить их для первых {MAX_PEOPLE} профилей. Записи в этих дневниках доступны.
+        </Banner>
+      </div>}
       {audienceSettings}
 
       <label className="optrow__label">
@@ -295,7 +305,7 @@ export function Reminders({
         <span className="optrow__title">
           Напоминать принять лекарства
           <span className="fact__note">
-            {noRecipients ? 'выберите человека выше' : времена.length
+            {noRecipients ? 'выберите человека выше' : выбраннымНедоступноРасписание ? 'для выбранных профилей расписание недоступно' : времена.length
               ? времена.join(', ')
               : 'укажите время приёма в аптечке'}
           </span>
@@ -315,7 +325,7 @@ export function Reminders({
         <span className="optrow__title">
           Напоминать измерить давление
           <span className="fact__note">
-            {noRecipients ? 'выберите человека выше' : измерения.length
+            {noRecipients ? 'выберите человека выше' : выбраннымНедоступноРасписание ? 'для выбранных профилей расписание недоступно' : измерения.length
               ? описание
               : 'расписание — в разделе «Давление»'}
           </span>
@@ -329,7 +339,7 @@ export function Reminders({
           чём, даже когда в аптечке пусто. Без этой оговорки человек, задавший
           курс от врача, читал бы «напоминать не о чем» при работающих
           напоминаниях — и решил бы, что ничего не включилось. */}
-      <Reveal open={!noRecipients && enabled && времена.length === 0 && !(measureOn && измерения.length > 0)}>
+      <Reveal open={!noRecipients && !выбраннымНедоступноРасписание && enabled && времена.length === 0 && !(measureOn && измерения.length > 0)}>
         <div style={{ paddingTop: 'var(--space-4)' }}>
           <Banner tone="info">
             <b>Напоминать пока не о чем</b>
@@ -337,7 +347,7 @@ export function Reminders({
           </Banner>
         </div>
       </Reveal>
-      <Reveal open={!noRecipients && measureOn && измерения.length === 0}>
+      <Reveal open={!noRecipients && !выбраннымНедоступноРасписание && measureOn && измерения.length === 0}>
         <div style={{ paddingTop: 'var(--space-4)' }}>
           <Banner tone="info">
             <b>Нет расписания измерений</b>

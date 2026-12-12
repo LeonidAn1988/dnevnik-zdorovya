@@ -11,7 +11,7 @@ export function createGlucoseTimer(person: string, now: number, timers: GlucoseT
   return { id: String(id), person, startedAt: now, dueAt: now + 2 * 60 * 60_000 }
 }
 export function glucoseTimerReminder(timer: GlucoseTimer, name?: string): Reminder {
-  return { id: Number(timer.id), kind: 'glucose', title: 'Пора измерить сахар', body: [name, 'Прошло 2 часа от запуска таймера после еды'].filter(Boolean).join(' · '), details: 'Измерьте сахар и запишите результат с моментом замера', markable: false, at: timer.dueAt, day: startOfDay(timer.dueAt), slot: timer.id, step: 0, person: timer.person }
+  return { id: Number(timer.id), kind: 'glucose', title: 'Пора измерить сахар', body: [name, 'Прошло 2 часа от запуска таймера после еды'].filter(Boolean).join(' · '), details: [name, 'Измерьте сахар и запишите результат с моментом замера'].filter(Boolean).join(' · '), markable: false, at: timer.dueAt, day: startOfDay(timer.dueAt), slot: timer.id, step: 0, person: timer.person }
 }
 export function glucoseTimerEntry(timer: GlucoseTimer): NotificationEntry {
   const reminder = glucoseTimerReminder(timer)

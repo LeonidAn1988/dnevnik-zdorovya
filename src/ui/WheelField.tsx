@@ -36,6 +36,18 @@ function useWheelScale() {
   return scale
 }
 
+/** Submit may precede the scroll event itself, so a pending-timer flag is insufficient. */
+export function wheelSubmitError(form: HTMLFormElement): string | null {
+  for (const list of form.querySelectorAll<HTMLElement>('[data-wheel-offset]')) {
+    const actual = list.dataset.wheelAxis === 'x' ? list.scrollLeft : list.scrollTop
+    // Allow subpixel rounding of the centred cell on scaled displays.
+    if (Math.abs(actual - Number(list.dataset.wheelOffset)) > 1) {
+      return 'Сверьте число после остановки барабана и повторите запись.'
+    }
+  }
+  return null
+}
+
 export function WheelField({
   label,
   unit,
@@ -111,21 +123,24 @@ export function WheelField({
   )
 
   const scrollTo = useCallback(
-    (target: number, smooth: boolean) => {
+    (target: number) => {
       const node = listRef.current
       if (!node) return
       // A tap/key or external value replaces the previous gesture. Its
-      // delayed settle must not commit an intermediate smooth-scroll offset.
+      // delayed settle must not commit an intermediate offset.
       clearTimeout(settleTimer.current)
       scrolling.current = true
-      const behavior = smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto'
+      // Exact selections must be centred before the next tap can submit.
+      const behavior = 'instant'
       node.scrollTo(horizontal ? { left: target * item, behavior } : { top: target * item, behavior })
       clearTimeout(flagTimer.current)
       flagTimer.current = setTimeout(() => {
         scrolling.current = false
+        // A user gesture can interrupt our scroll while its events are ignored.
+        if (Math.abs(offsetOf(node) - target * item) > 1) handleScroll.current()
       }, 260)
     },
-    [horizontal, item],
+    [horizontal, item, offsetOf],
   )
 
   useLayoutEffect(() => {
@@ -137,13 +152,13 @@ export function WheelField({
       clearTimeout(settleTimer.current)
       layoutItem.current = item
       emitted.current = null
-      scrollTo(safeIndex, false)
+      scrollTo(safeIndex)
       return
     }
-    if (scrolling.current) return
+    // A successful submission can clear the field before the scroll flag resets.
     // Значение пришло от нашей же прокрутки — трогать позицию нельзя.
     if (value === emitted.current) return
-    if (Math.round(offsetOf(node) / item) !== safeIndex) scrollTo(safeIndex, false)
+    if (Math.round(offsetOf(node) / item) !== safeIndex) scrollTo(safeIndex)
   }, [value, safeIndex, item, offsetOf, scrollTo])
 
   useEffect(
@@ -185,12 +200,12 @@ export function WheelField({
     return () => node.removeEventListener('scroll', listener)
   }, [])
 
-  const commit = (target: number, smooth: boolean) => {
+  const commit = (target: number) => {
     const clamped = Math.min(count - 1, Math.max(0, target))
     const next = format(valueAt(clamped))
     emitted.current = next
     onChange(next)
-    scrollTo(clamped, smooth)
+    scrollTo(clamped)
   }
 
   const onKeyDown = (event: React.KeyboardEvent) => {
@@ -206,7 +221,8 @@ export function WheelField({
     const delta = moves[event.key]
     if (delta === undefined) return
     event.preventDefault()
-    commit(safeIndex + delta, true)
+    // A keyboard step is exact. Enter immediately afterwards must save that step.
+    commit(safeIndex + delta)
   }
 
   const items = Array.from({ length: count }, (_, i) => valueAt(i))
@@ -226,6 +242,8 @@ export function WheelField({
           ref={node => { listRef.current = node; if (inputRef) inputRef.current = node }}
           className="wheel__list"
           role="spinbutton"
+          data-wheel-axis={axis}
+          data-wheel-offset={safeIndex * item}
           tabIndex={0}
           aria-label={label}
           aria-valuemin={min}
@@ -244,7 +262,7 @@ export function WheelField({
               className="wheel__item"
               style={horizontal ? { width: item } : { height: item }}
               aria-hidden="true"
-              onClick={() => commit(i, true)}
+              onClick={() => commit(i)}
               data-selected={i === safeIndex ? 'true' : undefined}
               data-pending={i === safeIndex && !chosen ? 'true' : undefined}
             >

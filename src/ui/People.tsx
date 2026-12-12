@@ -22,8 +22,8 @@ import {
   namesakesOf,
   newPersonId,
   newSlotId,
+  personDeletionBlockers,
   readingOwnerId,
-  redirectPerson,
   regimensOfPerson,
   setIntakeSlots,
   tallyOf,
@@ -32,31 +32,6 @@ import { describePerson } from '../logic/settings'
 import { plural } from '../logic/plural'
 import { BackBar, Banner, Field, NavRow } from './bits'
 import { FilterButton } from './Picker'
-
-/** Удалять можно только пустой профиль: история принадлежит человеку навсегда. */
-export function personDeletionBlockers(
-  person: Person,
-  measurements: Measurement[],
-  regimens: Regimen[],
-  labs: LabTest[],
-  settings: Pick<SettingsData, 'mergedPeople' | 'mealTimers' | 'glucoseTimers' | 'notificationHistory'>,
-): { label: string; count: number }[] {
-  const belongs = (owner: string | undefined) => owner === person.id || redirectPerson(owner, settings.mergedPeople) === person.id
-  const readings = measurements.filter((m) => m.person
-    ? belongs(m.person)
-    : person.deviceUser != null && m.user === person.deviceUser)
-  return [
-    { label: 'Измерения давления', count: readings.filter((m) => m.kind === 'bp').length },
-    { label: 'Измерения сахара', count: readings.filter((m) => m.kind === 'glucose').length },
-    // Завершённые курсы тоже хранят назначения, отметки и отмены приёмов.
-    { label: 'Курсы приёма и их история', count: regimens.filter((r) => belongs(r.person)).length },
-    { label: 'Анализы и их снимки', count: labs.filter((lab) => belongs(lab.owner)).length },
-    { label: 'Расписание измерений давления', count: person.measurePlan?.times.length ? 1 : 0 },
-    { label: 'Таймеры еды и приёма', count: (settings.mealTimers ?? []).filter((timer) => belongs(timer.person)).length },
-    { label: 'Таймеры измерения сахара', count: (settings.glucoseTimers ?? []).filter((timer) => belongs(timer.person)).length },
-    { label: 'Записи в истории уведомлений', count: (settings.notificationHistory ?? []).filter((entry) => belongs(entry.person)).length },
-  ].filter((item) => item.count > 0)
-}
 
 /** Кнопка пользователя на приборе: своя, чужая занятая или никакой. */
 function DeviceMemory({
@@ -75,7 +50,7 @@ function DeviceMemory({
       <div className="tile__label" style={{ marginBottom: 'var(--space-2)' }}>
         Кнопка пользователя на тонометре
       </div>
-      <div className="segmented segmented--fill" role="group" aria-label={`Кнопка на тонометре, ${person.name}`}>
+      <div className="segmented segmented--fill" role="group" aria-label={`Кнопка на тонометре, ${distinctName(people, person)}`}>
         <button aria-pressed={person.deviceUser === undefined} onClick={() => onChange(undefined)}>
           Нет
         </button>
@@ -168,31 +143,7 @@ export function PersonScreen({
   const второй = сливаемС ? people.find((p) => p.id === сливаемС) : null
   const проигравший = второй && (главный === person.id ? второй : person)
   const выживший = второй && (главный === person.id ? person : второй)
-  /**
-   * Имя, по которому человека можно отличить.
-   *
-   * Ровно тот случай, ради которого всё и делается: у владельца в списке двое
-   * «Я», и предупреждение «Останется Я, записи на имя Я будут ложиться Я»
-   * бессмысленно.
-   *
-   * Кнопкой прибора различать можно не всегда: до 0.25.0 каждый запуск заводил
-   * нового «Я» с той же кнопкой, и в настоящем дневнике оба «Я» сидят на
-   * первой. Поэтому черта берётся только та, которая у тёзки одна такая, а
-   * если не различает ни одна — номер строки в списке. Он различает всегда.
-   */
-  const имя = (p: Person | null | undefined) => {
-    if (!p) return 'без имени'
-    const своё = p.name.trim() || 'без имени'
-    const тёзки = people.filter((другой) => (другой.name.trim() || 'без имени') === своё)
-    if (тёзки.length < 2) return своё
-    const различает = (черта: (x: Person) => unknown) => тёзки.filter((x) => черта(x) === черта(p)).length === 1
-    if (p.deviceUser && различает((x) => x.deviceUser)) return `${своё} (кнопка ${p.deviceUser})`
-    if (различает((x) => записейУ(x.id)))
-      return `${своё} (${записейУ(p.id)} ${plural(записейУ(p.id), 'запись', 'записи', 'записей')})`
-    if (различает((x) => курсовУ(x.id)))
-      return `${своё} (${курсовУ(p.id)} ${plural(курсовУ(p.id), 'курс приёма', 'курса приёма', 'курсов приёма')})`
-    return `${своё} (№ ${people.findIndex((x) => x.id === p.id) + 1} в списке)`
-  }
+  const имя = (p: Person | null | undefined) => distinctName(people, p, id => tallyOf(people, measurements, regimens, labs, id))
 
   /**
    * Кто из двоих главнее по умолчанию.
@@ -255,7 +206,7 @@ export function PersonScreen({
 
       <div className="card">
         <div className="card__head">
-          <h2>{person.name.trim() || 'Человек'}</h2>
+          <h2>{distinctName(people, person)}</h2>
         </div>
 
         <div className="stack" style={{ gap: 'var(--space-5)' }}>
@@ -273,8 +224,7 @@ export function PersonScreen({
                 поправить его стоит одного движения. */}
             {занятоИмя ? (
               <div className="critical-text" style={{ marginTop: 'var(--space-2)' }}>
-                Так уже зовут другого человека. Двое с одним именем неразличимы нигде: ни в списке, ни в отчёте
-                врачу, ни при объединении.
+                Такое имя уже есть. Добавьте фамилию или другое уточнение, чтобы различать людей и в отчёте для врача.
               </div>
             ) : (
               <div className="muted" style={{ marginTop: 'var(--space-2)' }}>
@@ -586,9 +536,7 @@ export function People({
   const { people } = settings
   const тёзки = namesakesOf(people)
   /** Сами двойники — по ним и нажимают: у каждого своя различающая черта. */
-  const двойники = people.filter((p) =>
-    тёзки.some((имя) => имя.toLocaleLowerCase('ru') === p.name.trim().toLocaleLowerCase('ru')),
-  )
+  const двойники = people.filter(p => nameTakenBy(people, p.id, p.name))
   const счёт = (id: string) => tallyOf(people, measurements, regimens, labs, id)
 
   function добавить() {
@@ -624,10 +572,10 @@ export function People({
             неоткуда узнать. */}
         {двойники.length > 0 && (
           <Banner tone="info">
-            <b>Двое с одинаковым именем: {тёзки.join(', ')}</b>
+            <b>Одинаковые имена в дневнике · {тёзки.join(', ')}</b>
             <div style={{ marginTop: 4 }}>
-              Один человек с двух телефонов? Объедините их, и записи сойдутся вместе. Разные люди? Переименуйте
-              одного: сейчас их не различить ни в списке, ни в отчёте врачу.
+              Если это разные люди, добавьте фамилию или другое уточнение. Объединяйте профили только тогда,
+              когда оба принадлежат одному человеку.
             </div>
             <div className="row row--stack" style={{ marginTop: 'var(--space-3)' }}>
               {двойники.map((p) => (
@@ -640,10 +588,10 @@ export function People({
         )}
 
         <ul className="pills">
-          {people.map((person, index) => (
+          {people.map(person => (
             <NavRow
               key={person.id}
-              title={person.name.trim() || `Человек ${index + 1}`}
+              title={distinctName(people, person)}
               value={describePerson(person, settings.intakeTimes)}
               onOpen={() => onOpenPerson(person.id)}
             />
@@ -689,9 +637,9 @@ export function PersonSwitch({
   // Один человек — выбирать не из кого.
   if (settings.people.length <= 1) return null
 
-  const варианты = settings.people.map((person, index) => ({
+  const варианты = settings.people.map(person => ({
     id: person.id,
-    title: person.name || `Человек ${index + 1}`,
+    title: distinctName(settings.people, person),
   }))
   return (
     <div className="personbar no-print" data-tour="person">
@@ -718,8 +666,8 @@ export function CabinetPersonFilter({ people, selected, onPick, compact = false 
     <div className="personbar personbar--cabinet no-print">
       {!compact && <span className="muted">Чьи лекарства</span>}
       <FilterButton context={compact} label="Чьи лекарства" selected={selected ?? all}
-        options={[{ id: all, title: 'Все' }, ...people.map((person, index) => ({
-          id: person.id, title: person.name || `Человек ${index + 1}`,
+        options={[{ id: all, title: 'Все' }, ...people.map(person => ({
+          id: person.id, title: distinctName(people, person),
         }))]}
         onPick={(id) => onPick(id === all ? null : id)} />
     </div>

@@ -28,6 +28,7 @@
  */
 
 import { historyState, intakeStates, mergeHistoryState, mergeIntakeStates, projectIntakes } from './intakeState'
+import { hasSharedStableProfile, MAX_PEOPLE, redirectPerson, sameLegacyFamily } from './people'
 import { stockUnitOf } from './units'
 import type { LabResult, LabTest, Measurement, Medicine, Person, Regimen, Tombstone } from '../types'
 
@@ -49,6 +50,29 @@ export interface Incoming {
   labs?: LabTest[]
   tombstones: Tombstone[]
   people?: Person[]
+}
+
+export class FamilyRosterError extends Error {}
+
+export class FamilyProfileConflict extends FamilyRosterError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'FamilyProfileConflict'
+  }
+}
+
+export class FamilyPeopleCapacityError extends FamilyRosterError {
+  constructor() {
+    super(`После обмена в дневнике станет больше ${MAX_PEOPLE} профилей. Проверьте состав семьи на телефонах.`)
+    this.name = 'FamilyPeopleCapacityError'
+  }
+}
+
+export class FamilyDeletedPersonError extends FamilyRosterError {
+  constructor() {
+    super('В копии семьи есть профиль, удалённый на этом устройстве. Проверьте копию на другом устройстве или восстановите нужный профиль вручную.')
+    this.name = 'FamilyDeletedPersonError'
+  }
 }
 
 /** Что записать и что сказать человеку. */
@@ -263,31 +287,45 @@ export function mergeRegimen(свой: Regimen, чужой: Regimen): Regimen | 
  */
 export function mergeDiary(своё: Diary, чужое: Incoming, redirect?: Record<string, string>): MergeResult {
   const log: MergeLog = { ...ПУСТОЙ_ЖУРНАЛ, stockConflicts: [] }
+  const sourcePeople = чужое.people ?? []
+  const canonical = (id: string) => redirectPerson(id, redirect) ?? id
+  const legacyIncoming = sourcePeople.find(person => person.id === 'p1')
+  const legacyLocal = своё.people.find(person => person.id === 'p1')
+  const legacyConflict = () => new FamilyProfileConflict('Не удалось подтвердить, кому принадлежит старый профиль в копии семьи. Сверьте профили на обоих устройствах.')
+  if (legacyIncoming && legacyLocal && !sameLegacyFamily(legacyLocal, legacyIncoming, своё.people, sourcePeople)) throw legacyConflict()
+  if (legacyIncoming && canonical('p1') !== 'p1' && !hasSharedStableProfile(своё.people, sourcePeople)) throw legacyConflict()
 
-  /*
-   * Чужую сторону прогоняем через карту объединений.
-   *
-   * На других телефонах семьи объединённый человек остаётся живым, и записи
-   * будут приходить с его идентификатором вечно. Без перецепки они невидимы у
-   * всех: поиск по человеку сравнивает только с выбранным, а запасной путь «по
-   * кнопке прибора» работает лишь там, где поля `person` нет вовсе. И сам
-   * человек вернулся бы в список — люди здесь только добавляются.
-   *
-   * Свою сторону не трогаем: она переписана самим слиянием и со свежей
-   * отметкой правки, поэтому при встрече одинаковых идентификаторов побеждает.
-   */
-  if (redirect && Object.keys(redirect).length > 0) {
-    const куда = (id: string | undefined) => (id ? (redirect[id] ?? id) : id)
-    чужое = {
-      ...чужое,
-      people: (чужое.people ?? []).filter((p) => !(p.id in redirect)),
-      measurements: чужое.measurements.map((m) => (m.person ? { ...m, person: куда(m.person) } : m)),
-      // Коробка теперь ничья, а человек — у курса приёма.
-      regimens: чужое.regimens.map((r) => (r.person ? { ...r, person: куда(r.person)! } : r)),
-      // Анализы — туда же. Без этого анализ с объединённого человека приходит с
-      // мёртвым идентификатором и не виден никому: список отбирается по
-      // человеку, а такого человека в дневнике уже нет.
-      labs: (чужое.labs ?? []).map((t) => (t.owner ? { ...t, owner: куда(t.owner)! } : t)),
+  // Записи одного обмена сохраняются вместе с их владельцами. Старый дневник
+  // с превышением можно синхронизировать без дальнейшего роста состава.
+  const люди = [...своё.people]
+  const известные = new Set(люди.map((p) => p.id))
+  const предел = Math.max(MAX_PEOPLE, известные.size)
+  const initializing = [своё.people, своё.measurements, своё.medicines, своё.regimens, своё.labs, своё.tombstones].every(items => items.length === 0)
+    && Object.keys(redirect ?? {}).length === 0
+  for (const person of sourcePeople) {
+    if (известные.has(person.id) || canonical(person.id) !== person.id) continue
+    if (известные.size >= предел) throw new FamilyPeopleCapacityError()
+    const { deviceUser, ...profile } = person
+    // The meter's memory buttons belong to the device that produced the file.
+    люди.push(initializing && deviceUser !== undefined ? { ...profile, deviceUser } : profile)
+    известные.add(person.id)
+    log.addedPeople += 1
+  }
+  const ownerConflict = () => new FamilyProfileConflict('В копии семьи есть записи, для которых не удалось однозначно определить профиль. Проверьте владельцев записей на другом устройстве.')
+  const ownerOf = (id: string): string => {
+    if (id === 'p1' && !legacyIncoming) throw legacyConflict()
+    const owner = canonical(id)
+    if (!известные.has(owner) && (известные.size > 0 || owner !== id)) throw ownerConflict()
+    return owner
+  }
+  const readingOwner = (item: Measurement, roster: Person[]): string | undefined => {
+    const matches = roster.filter(person => person.deviceUser !== undefined && person.deviceUser === item.user)
+    if (matches.length === 1) return matches[0].id
+    if (item.user === 0 && roster.length === 1) return roster[0].id
+  }
+  const checkOwnerCollision = (saved: string | undefined, incoming: string | undefined, kind: string) => {
+    if (saved && incoming && canonical(saved) !== incoming) {
+      throw new FamilyProfileConflict(`В копии семьи совпал идентификатор ${kind} у разных профилей. Проверьте владельцев записей на обоих устройствах.`)
     }
   }
 
@@ -307,9 +345,14 @@ export function mergeDiary(своё: Diary, чужое: Incoming, redirect?: Rec
   const измерения = new Map<string, Measurement>()
   for (const item of своё.measurements) if (!могилы.has(item.id)) измерения.set(item.id, item)
   else log.removed += 1
-  for (const item of чужое.measurements) {
-    if (могилы.has(item.id)) continue
+  for (const incoming of чужое.measurements) {
+    if (могилы.has(incoming.id)) continue
+    const sourceOwner = incoming.person || readingOwner(incoming, sourcePeople)
+    if (!sourceOwner && известные.size > 0) throw ownerConflict()
+    const item = sourceOwner ? { ...incoming, person: ownerOf(sourceOwner) } : incoming
     const своя = измерения.get(item.id)
+    const localOwner = своя && (своя.person || readingOwner(своя, своё.people))
+    checkOwnerCollision(localOwner, item.person, 'измерения')
     if (!своя) {
       измерения.set(item.id, item)
       log.addedMeasurements += 1
@@ -340,12 +383,14 @@ export function mergeDiary(своё: Diary, чужое: Incoming, redirect?: Rec
   const курсы = new Map<string, Regimen>()
   for (const item of своё.regimens) if (!могилы.has(item.id)) курсы.set(item.id, item)
   else log.removed += 1
-  for (const item of чужое.regimens) {
-    if (могилы.has(item.id)) continue
+  for (const incoming of чужое.regimens) {
+    if (могилы.has(incoming.id)) continue
     // Курс осиротевшей коробки не берём: показывать назначение без препарата
     // не из чего, а сама коробка удалена чьим-то надгробием.
-    if (!коробки.has(item.medicineId)) continue
+    if (!коробки.has(incoming.medicineId)) continue
+    const item = incoming.person ? { ...incoming, person: ownerOf(incoming.person) } : incoming
     const свой = курсы.get(item.id)
+    checkOwnerCollision(свой?.person, item.person, 'курса приёма')
     if (!свой) {
       курсы.set(item.id, item)
       log.addedRegimens += 1
@@ -363,9 +408,11 @@ export function mergeDiary(своё: Diary, чужое: Incoming, redirect?: Rec
   const анализы = new Map<string, LabTest>()
   for (const item of своё.labs ?? []) if (!могилы.has(item.id)) анализы.set(item.id, item)
   else log.removed += 1
-  for (const item of чужое.labs ?? []) {
-    if (могилы.has(item.id)) continue
+  for (const incoming of чужое.labs ?? []) {
+    if (могилы.has(incoming.id)) continue
+    const item = incoming.owner ? { ...incoming, owner: ownerOf(incoming.owner) } : incoming
     const свой = анализы.get(item.id)
+    checkOwnerCollision(свой?.owner, item.owner, 'анализа')
     if (!свой) {
       анализы.set(item.id, item)
       log.addedLabs += 1
@@ -375,17 +422,6 @@ export function mergeDiary(своё: Diary, чужое: Incoming, redirect?: Rec
     if (!слито) continue
     анализы.set(item.id, слито)
     log.updatedLabs += 1
-  }
-
-  // Люди только добавляются. Заменить человека чужой записью значит переписать
-  // состав семьи с телефона, который о ней знает не больше нашего.
-  const люди = [...своё.people]
-  const известные = new Set(люди.map((p) => p.id))
-  for (const person of чужое.people ?? []) {
-    if (известные.has(person.id)) continue
-    люди.push(person)
-    известные.add(person.id)
-    log.addedPeople += 1
   }
 
   return {

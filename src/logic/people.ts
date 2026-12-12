@@ -22,6 +22,15 @@ export const ПЕРВЫЙ = 'Я'
  */
 export const MAX_PEOPLE = 8
 
+/** Old installations share p1. A second family ID corroborates the matched name. */
+export function sameLegacyFamily(local: Person, incoming: Person, localPeople: Person[], sourcePeople: Person[]): boolean {
+  return local.name.trim() === incoming.name.trim() && hasSharedStableProfile(localPeople, sourcePeople)
+}
+
+export function hasSharedStableProfile(localPeople: Person[], sourcePeople: Person[]): boolean {
+  return localPeople.some(p => p.id !== 'p1' && sourcePeople.some(q => q.id === p.id))
+}
+
 /**
  * Завести первого человека из прежних настроек.
  *
@@ -249,6 +258,37 @@ export function readingOwnerId(people: Person[], m: Pick<Measurement, 'person' |
   return people.find((p) => p.deviceUser === m.user)?.id ?? null
 }
 
+export class ProfileChangedError extends Error {
+  constructor(message = 'Состав семьи изменился. Выберите человека заново.') {
+    super(message)
+    this.name = 'ProfileChangedError'
+  }
+}
+
+/** Удалять можно только пустой профиль: история принадлежит человеку навсегда. */
+export function personDeletionBlockers(
+  person: Person,
+  measurements: Measurement[],
+  regimens: Regimen[],
+  labs: LabTest[],
+  settings: Pick<Settings, 'mergedPeople' | 'mealTimers' | 'glucoseTimers' | 'notificationHistory'>,
+): { label: string; count: number }[] {
+  const belongs = (owner: string | undefined) => owner === person.id || redirectPerson(owner, settings.mergedPeople) === person.id
+  const readings = measurements.filter((m) => m.person
+    ? belongs(m.person)
+    : person.deviceUser != null && m.user === person.deviceUser)
+  return [
+    { label: 'Измерения давления', count: readings.filter((m) => m.kind === 'bp').length },
+    { label: 'Измерения сахара', count: readings.filter((m) => m.kind === 'glucose').length },
+    { label: 'Курсы приёма и их история', count: regimens.filter((r) => belongs(r.person)).length },
+    { label: 'Анализы и их снимки', count: labs.filter((lab) => belongs(lab.owner)).length },
+    { label: 'Расписание измерений давления', count: person.measurePlan?.times.length ? 1 : 0 },
+    { label: 'Таймеры еды и приёма', count: (settings.mealTimers ?? []).filter((timer) => belongs(timer.person)).length },
+    { label: 'Таймеры измерения сахара', count: (settings.glucoseTimers ?? []).filter((timer) => belongs(timer.person)).length },
+    { label: 'Записи в истории уведомлений', count: (settings.notificationHistory ?? []).filter((entry) => belongs(entry.person)).length },
+  ].filter((item) => item.count > 0)
+}
+
 export interface MergeReport {
   /** Сколько измерений сменило владельца. */
   measurements: number
@@ -457,9 +497,9 @@ export function redirectPerson(id: string | null | undefined, map: Record<string
  * впервые привёз состав семьи.
  */
 
-/** Имя для сравнения: без пробелов по краям и без разницы в регистре. */
+/** Учитываем, что браузер схлопывает пробелы, а диктор не различает регистр. */
 function ключИмени(name: string | undefined): string {
-  return (name ?? '').trim().toLocaleLowerCase('ru')
+  return (name ?? '').normalize().trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ru')
 }
 
 /**
@@ -566,23 +606,37 @@ export function tallyOf(
  * Ровно тот случай, ради которого всё и делается: в списке двое «Я», и
  * вопрос «вы который из них?» без различающей черты не имеет ответа.
  *
- * Черта берётся только та, которая у тёзки одна такая. Кнопка прибора
- * различает не всегда: до 0.25.0 каждый запуск заводил нового «Я» на той же
- * кнопке, и в настоящем дневнике оба сидят на первой. Не различила ни одна —
- * номер строки в списке; он различает всегда.
+ * При выборе и записи подпись не должна меняться от нового измерения.
+ * Счётчики передают только там, где разбирают дубли. Если кнопка прибора
+ * тоже совпадает, используем позицию в полном списке семьи. В хранилище
+ * и обработчиках выбора по-прежнему используется только id.
  */
 export function distinctName(
   people: Person[],
   person: Person | null | undefined,
-  tally: (id: string) => Tally,
+  tally?: (id: string) => Tally,
 ): string {
   if (!person) return 'без имени'
-  const своё = person.name.trim() || 'без имени'
-  const тёзки = people.filter((другой) => (другой.name.trim() || 'без имени') === своё)
-  if (тёзки.length < 2) return своё
+  const номер = (p: Person) => people.findIndex(other => other.id === p.id) + 1
+  const имя = (p: Person) => p.name.trim().replace(/\s+/gu, ' ') ||
+    (tally || !номер(p) ? 'без имени' : `Человек ${номер(p)}`)
+  const своё = имя(person)
+  const тёзки = people.filter(p => ключИмени(имя(p)) === ключИмени(своё))
+  // В аптечке есть отдельный вариант «Все», в листе выбора — кнопка «Закрыть».
+  if (тёзки.length < 2 && (tally || !['все', 'закрыть'].includes(ключИмени(своё)))) return своё
   const различает = (черта: (x: Person) => unknown) =>
     тёзки.filter((x) => черта(x) === черта(person)).length === 1
-  if (person.deviceUser && различает((x) => x.deviceUser)) return `${своё} (кнопка ${person.deviceUser})`
+  const кнопка = person.deviceUser && различает(x => x.deviceUser)
+  if (!tally) {
+    const признак = кнопка ? `кнопка ${person.deviceUser}` : `профиль ${номер(person)}`
+    let подпись = `${своё} (${признак})`
+    // У другого человека такая подпись уже может быть введена вручную.
+    while (people.some(p => ключИмени(имя(p)) === ключИмени(подпись))) {
+      подпись = `Профиль ${номер(person)} · ${подпись}`
+    }
+    return подпись
+  }
+  if (кнопка) return `${своё} (кнопка ${person.deviceUser})`
   const записей = (x: Person) => tally(x.id).measurements
   if (различает(записей)) {
     const n = записей(person)
@@ -593,7 +647,7 @@ export function distinctName(
     const n = курсов(person)
     return `${своё} (${n} ${plural(n, 'курс приёма', 'курса приёма', 'курсов приёма')})`
   }
-  return `${своё} (№ ${people.findIndex((x) => x.id === person.id) + 1} в списке)`
+  return `${своё} (№ ${номер(person)} в списке)`
 }
 
 /**

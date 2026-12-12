@@ -339,6 +339,10 @@
     :root[data-text=xlarge] .concept-today-grid { grid-template-columns: minmax(0,1fr); }
     .app--concept .form-actions:not(.form-actions--top) { position: static; }
   }
+  @media (max-width: 440px) {
+    :root:not([data-text=xlarge]) .concept-header:is([data-page=bp], [data-page=glucose]) .topbar__title { flex-shrink: 0; max-width: 48%; }
+    :root:not([data-text=xlarge]) .concept-header:is([data-page=bp], [data-page=glucose]) h1 { font-size: clamp(1.3rem, 6.7vw, 1.65rem); }
+  }
   @media (max-width: 359px) { .concept-header h1 { font-size: 1.65rem; } .concept-tools .filterbtn { max-width: 124px; } .concept-header { gap: 4px; } .concept-settings { min-width: 44px; width: 44px; } }
   @media (prefers-color-scheme: light) and (max-width: 899px) {
     :root[data-interface=rhythm]:not([data-theme=dark]) :is(.concept-header[data-page=overview],.concept-page-heading[data-page=overview]) { color: var(--accent-ink); background: var(--accent); }

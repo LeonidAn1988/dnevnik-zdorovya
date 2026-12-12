@@ -10,7 +10,7 @@ import { mergeDiary as _mergeDiary, mergeMedicine, mergeRegimen, mergeChangedAny
 
 const пусто = { measurements: [], medicines: [], regimens: [], tombstones: [], people: [] }
 const коробка = (fields) => ({ id: 'm1', name: 'Метформин', dose: '850 мг', ...fields })
-const курс = (fields) => ({ id: 'r1', medicineId: 'm1', person: 'p1', ...fields })
+const курс = (fields) => ({ id: 'r1', medicineId: 'm1', person: 'family-self', ...fields })
 
 /*
  * Чужая сторона в тестах часто без курсов и анализов — их добавили в 0.27.0 и
@@ -133,8 +133,8 @@ export function run() {
 
   // ── люди только добавляются ──────────────────────────────────────────────
   const лю = mergeDiary(
-    { ...пусто, people: [{ id: 'p1', name: 'Леонид', deviceUser: 1 }] },
-    { measurements: [], medicines: [], tombstones: [], people: [{ id: 'p1', name: 'ЧУЖОЕ ИМЯ' }, { id: 'p-w', name: 'Жена' }] },
+    { ...пусто, people: [{ id: 'family-self', name: 'Леонид', deviceUser: 1 }] },
+    { measurements: [], medicines: [], tombstones: [], people: [{ id: 'family-self', name: 'ЧУЖОЕ ИМЯ' }, { id: 'p-w', name: 'Жена' }] },
   )
   check('новый человек добавляется', лю.people.length === 2 && лю.log.addedPeople === 1)
   check('своего человека чужой файл не переименовывает', лю.people[0].name === 'Леонид')

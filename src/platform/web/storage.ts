@@ -12,20 +12,64 @@ import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, Tombs
 import type { StoragePort } from '../ports'
 import type { LegacyMedicine } from '../../logic/split'
 import { splitBox } from '../../logic/split'
-import { mergeDiary, type Diary, type MergeResult } from '../../logic/merge'
-
+import { accumulateMergeLog, emptyMergeLog, FamilyDeletedPersonError, mergeDiary, type Diary, type MergeResult } from '../../logic/merge'
+import { collapsePersonal, mergePeople, personDeletionBlockers, ProfileChangedError, readingOwnerId } from '../../logic/people'
+import { normalizeSettings } from '../../logic/settings'
 import { restoreDiary, type RestoreResult } from '../../logic/restore'
+import {
+  CGM_SAMPLES, CGM_SESSIONS, clearCgmHistory, createCgmStores,
+  importCgmHistory, listCgmSeries, previewCgmHistory, readCgmSeries, upgradeCgmArchive, writeRoster,
+} from './cgm'
 
 const DB_NAME = 'omron-bp'
-const DB_VERSION = 7
+const DB_VERSION = 9
 const MEASUREMENTS = 'readings'
 const META = 'meta'
+const DELETED_PROFILES = 'deletedProfiles'
 const MEDICINES = 'medicines'
 const TOMBSTONES = 'tombstones'
 const REGIMENS = 'regimens'
 const LABS = 'labs'
 const LAB_PHOTOS = 'labPhotos'
 const DIARY_STORES = [MEASUREMENTS, MEDICINES, REGIMENS, LABS, TOMBSTONES, META]
+
+// Все поля обоих видов измерения скалярные. Даже при совпадении updatedAt
+// сверяем значения и состав полей, независимо от порядка ключей после импорта.
+function sameMeasurement(current: Measurement, expected: Measurement): boolean {
+  const fields = Object.entries(expected)
+  return Object.keys(current).length === fields.length &&
+    fields.every(([key, value]) => Object.hasOwn(current, key) && Object.is(Reflect.get(current, key), value))
+}
+
+/** Ordinary writes do not guess a new owner after a profile changes. */
+function withCurrentProfiles(
+  transaction: IDBTransaction,
+  ids: readonly (string | undefined)[],
+  write: () => void,
+  abort: (error: unknown) => void,
+) {
+  const roster = transaction.objectStore(META).get('settings')
+  roster.onsuccess = () => {
+    try {
+      const people = (roster.result as Partial<Settings> | undefined)?.people
+      // Old databases without a roster still accept their pre-profile data.
+      if (people?.length && ids.some(id => id && !people.some(person => person.id === id))) {
+        throw new ProfileChangedError()
+      }
+      write()
+    } catch (error) { abort(error) }
+  }
+}
+
+/** Old archives can have references to profiles that were merged. Keep those entries. */
+function hasNewMissingOwner(
+  next: readonly { id: string; person?: string }[] | undefined,
+  before: readonly { id: string; person?: string }[] | undefined,
+  owners: ReadonlySet<string>,
+): boolean {
+  const oldOwners = new Map((before ?? []).map(item => [item.id, item.person]))
+  return (next ?? []).some(item => item.person && !owners.has(item.person) && oldOwners.get(item.id) !== item.person)
+}
 
 /** All requests are queued together; callback remains inside the IDB transaction. */
 function readSnapshot(transaction: IDBTransaction, fallback: Pick<Settings, 'people' | 'mergedPeople'>,
@@ -53,8 +97,17 @@ export function useIndexedDbFactory(next: IDBFactory) {
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise
-  dbPromise = new Promise((resolve, reject) => {
+  const pending = new Promise<IDBDatabase>((resolve, reject) => {
     const request = (factory ?? indexedDB).open(DB_NAME, DB_VERSION)
+    let abandoned = false
+    const rejectOpen = (error: unknown) => {
+      if (dbPromise === pending) dbPromise = null
+      reject(error)
+    }
+    request.onblocked = () => {
+      abandoned = true
+      rejectOpen(new Error('Закройте другие окна дневника и повторите открытие.'))
+    }
 
     request.onupgradeneeded = (event) => {
       const db = request.result
@@ -83,6 +136,9 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(LAB_PHOTOS)) {
         db.createObjectStore(LAB_PHOTOS, { keyPath: 'id' }).createIndex('labId', 'labId')
       }
+      if (event.oldVersion < 8) createCgmStores(db)
+      // Версия 9: индекс UTC и независимые локальные номера рядов CGM.
+      if (event.oldVersion < 9) upgradeCgmArchive(request.transaction!)
       if (!db.objectStoreNames.contains(REGIMENS)) {
         db.createObjectStore(REGIMENS, { keyPath: 'id' })
         // Разбираем то, что уже лежит: у старой коробки поля курса внутри.
@@ -124,10 +180,19 @@ function openDb(): Promise<IDBDatabase> {
       }
     }
 
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      if (abandoned) { db.close(); return }
+      db.onversionchange = () => {
+        db.close()
+        if (dbPromise === pending) dbPromise = null
+      }
+      resolve(db)
+    }
+    request.onerror = () => rejectOpen(request.error)
   })
-  return dbPromise
+  dbPromise = pending
+  return pending
 }
 
 function tx<T>(store: string, mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
@@ -168,17 +233,51 @@ function deletePhotosIn(transaction: IDBTransaction, labId: string, fail: (error
  * то есть человек удалил, а оно осталось. Такое лучше не делать вовсе, чем
  * делать наполовину, поэтому либо оба, либо ни одного.
  */
-async function deleteWithTombstone(store: string, id: string, kind: Tombstone['kind'], at: number) {
+async function deleteWithTombstone(
+  store: string, id: string, kind: Tombstone['kind'], at: number,
+  measurement?: { expected: Measurement; owner?: string },
+) {
   const db = await openDb()
   // Автор удаления нужен слиянию: чужое решение нельзя ни молча применить, ни
   // молча отбросить, а «неизвестно чьё» считается своим.
   const by = await installIdOf(db)
   await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(kind === 'lab' ? [store, TOMBSTONES, LAB_PHOTOS] : [store, TOMBSTONES], 'readwrite')
+    const stores = [store, TOMBSTONES]
+    if (kind === 'lab') stores.push(LAB_PHOTOS)
+    if (measurement) stores.push(META)
+    const transaction = db.transaction(stores, 'readwrite')
     let failure: unknown
-    if (kind === 'lab') deletePhotosIn(transaction, id, error => { failure = error; transaction.abort() })
-    transaction.objectStore(store).delete(id)
-    transaction.objectStore(TOMBSTONES).put({ id, kind, at, by } satisfies Tombstone)
+    const abort = (error: unknown) => { failure = error; transaction.abort() }
+    const records = transaction.objectStore(store)
+    const graves = transaction.objectStore(TOMBSTONES)
+    const remove = () => {
+      records.delete(id)
+      graves.put({ id, kind, at, by } satisfies Tombstone)
+    }
+    if (measurement) {
+      // Пока открыт редактор, могла измениться как строка, так и привязка
+      // старого замера к кнопке тонометра. Проверяем оба в этой транзакции.
+      const { expected, owner } = measurement
+      const current = records.get(id)
+      const grave = graves.getKey(id)
+      const roster = transaction.objectStore(META).get('settings')
+      roster.onsuccess = () => {
+        try {
+          if (grave.result !== undefined || !current.result) {
+            throw new Error('Измерение больше недоступно. Удаление отменено. Откройте историю заново.')
+          }
+          const people = (roster.result as Partial<Settings> | undefined)?.people
+          const actualOwner = people?.length ? readingOwnerId(people, current.result) : current.result.person
+          if (!sameMeasurement(current.result, expected) || (owner && owner !== actualOwner)) {
+            throw new Error('Измерение изменилось. Удаление отменено. Откройте запись заново в истории.')
+          }
+          remove()
+        } catch (error) { abort(error) }
+      }
+    } else {
+      if (kind === 'lab') deletePhotosIn(transaction, id, abort)
+      remove()
+    }
     transaction.oncomplete = () => resolve()
     transaction.onerror = () => reject(failure ?? transaction.error)
     transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Удаление прервано'))
@@ -206,35 +305,57 @@ function installIdOf(db: IDBDatabase): Promise<string> {
 }
 
 export const webStorage: StoragePort = {
+  async previewCgmHistory(person, history) {
+    return previewCgmHistory(await openDb(), META, person, history)
+  },
+  async importCgmHistory(person, history, expected) {
+    return importCgmHistory(await openDb(), META, person, history, expected)
+  },
+  countCgmSamples(person) {
+    return tx(CGM_SAMPLES, 'readonly', store => store.index('person').count(person))
+  },
+  async listCgmSeries(person) {
+    return listCgmSeries(await openDb(), META, person)
+  },
+  async readCgmSeries(person, sensor, window, expectedReference) {
+    return readCgmSeries(await openDb(), META, person, sensor, window, expectedReference)
+  },
+  async clearCgmHistory(person, expected) {
+    await clearCgmHistory(await openDb(), person, expected)
+  },
+
   async restoreBackup(incoming, fallback) {
     const db = await openDb()
     return new Promise<RestoreResult>((resolve, reject) => {
-      const transaction = db.transaction([...DIARY_STORES, LAB_PHOTOS], 'readwrite')
+      const transaction = db.transaction([...DIARY_STORES, LAB_PHOTOS, CGM_SESSIONS], 'readwrite')
       let result: RestoreResult
       let failure: unknown
       transaction.oncomplete = () => resolve(result)
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Копия не восстановлена'))
       readSnapshot(transaction, fallback, (current, settings) => {
-        try {
-          result = restoreDiary(current, { ...fallback, ...settings }, incoming)
-          const buried = new Set(result.tombstones.map(t => t.id))
-          for (const [name, before, after] of [
-            [MEASUREMENTS, current.measurements, result.measurements],
-            [MEDICINES, current.medicines, result.medicines],
-            [REGIMENS, current.regimens, result.regimens],
-            [LABS, current.labs, result.labs],
-          ] as const) {
-            const store = transaction.objectStore(name)
-            for (const item of before) if (buried.has(item.id)) store.delete(item.id)
-            for (const item of after) store.put(item)
-          }
-          for (const grave of result.tombstones) {
-            transaction.objectStore(TOMBSTONES).put(grave)
-            if (grave.kind === 'lab') deletePhotosIn(transaction, grave.id, error => { failure = error; transaction.abort() })
-          }
-          transaction.objectStore(META).put(result.settings, 'settings')
-        } catch (error) { failure = error; transaction.abort() }
+        const cgmCount = transaction.objectStore(CGM_SESSIONS).count()
+        cgmCount.onsuccess = () => {
+          try {
+            result = restoreDiary(current, { ...fallback, ...settings }, incoming, { hasCgmHistory: cgmCount.result > 0 })
+            const buried = new Set(result.tombstones.map(t => t.id))
+            for (const [name, before, after] of [
+              [MEASUREMENTS, current.measurements, result.measurements],
+              [MEDICINES, current.medicines, result.medicines],
+              [REGIMENS, current.regimens, result.regimens],
+              [LABS, current.labs, result.labs],
+            ] as const) {
+              const store = transaction.objectStore(name)
+              for (const item of before) if (buried.has(item.id)) store.delete(item.id)
+              for (const item of after) store.put(item)
+            }
+            for (const grave of result.tombstones) {
+              transaction.objectStore(TOMBSTONES).put(grave)
+              if (grave.kind === 'lab') deletePhotosIn(transaction, grave.id, error => { failure = error; transaction.abort() })
+            }
+            writeRoster(transaction, META, result.settings, error => { failure = error; transaction.abort() })
+          } catch (error) { failure = error; transaction.abort() }
+        }
       })
     })
   },
@@ -253,16 +374,31 @@ export const webStorage: StoragePort = {
   async mergeFamily(incoming, fallback, isCurrent = () => true) {
     const db = await openDb()
     return new Promise<MergeResult | null>((resolve, reject) => {
-      const transaction = db.transaction([...DIARY_STORES, LAB_PHOTOS], 'readwrite')
+      const transaction = db.transaction([...DIARY_STORES, LAB_PHOTOS, CGM_SESSIONS], 'readwrite')
       let result: MergeResult | null = null
       let failure: unknown
       transaction.oncomplete = () => resolve(result)
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Слияние дневника прервано'))
+      const deleted = transaction.objectStore(META).get(DELETED_PROFILES)
       readSnapshot(transaction, fallback, (current, settings) => {
         try {
           if (!isCurrent()) return
-          result = mergeDiary(current, incoming, { ...fallback.mergedPeople, ...settings.mergedPeople })
+          const currentIds = new Set(current.people.map(person => person.id))
+          const deletedIds = new Set<string>(deleted.result ?? [])
+          const redirects = { ...fallback.mergedPeople, ...settings.mergedPeople }
+          const log = emptyMergeLog()
+          let diary = current
+          for (const source of Array.isArray(incoming) ? incoming : [incoming]) {
+            const merged = mergeDiary(diary, source, redirects)
+            accumulateMergeLog(log, merged.log)
+            diary = merged
+          }
+          result = { ...diary, log }
+          // A deliberate restore can make a previously deleted profile current again.
+          if (result.people.some(({ id }) => !currentIds.has(id) && deletedIds.has(id))) {
+            throw new FamilyDeletedPersonError()
+          }
           const buried = new Set(result.tombstones.map(grave => grave.id))
           for (const [name, before, after] of [
             [MEASUREMENTS, current.measurements, result.measurements],
@@ -287,7 +423,7 @@ export const webStorage: StoragePort = {
             }
           }
           // Device preferences remain local; only add people discovered by the merge.
-          transaction.objectStore(META).put({ ...settings, people: result.people }, 'settings')
+          writeRoster(transaction, META, { ...settings, people: result.people }, error => { failure = error; transaction.abort() })
         } catch (error) { failure = error; transaction.abort() }
       })
     })
@@ -308,58 +444,114 @@ export const webStorage: StoragePort = {
    * все пути записи: и прибор, и восстановление из копии, и ручной ввод.
    * Отфильтровав здесь, забыть фильтр где-то ещё уже нельзя.
    */
-  async putMeasurements(items, stamp = true, requireWrite = false) {
+  async putMeasurements(items, stamp = true, requireWrite = false, expected) {
+    if (expected) {
+      if (items.length !== 1 || items[0].id !== expected.id || items[0].kind !== expected.kind ||
+          items[0].person !== expected.person || items[0].user !== expected.user) {
+        throw new Error('Проверьте измерение и его владельца. Правка не сохранена.')
+      }
+      // Зафиксировать оба объекта до первого await, пока редактор не продолжил ввод.
+      expected = { ...expected }
+      if (!stamp) items = [{ ...items[0] }]
+    }
     if (items.length === 0) return
     const now = Date.now()
     if (stamp) items = items.map((item) => ({ ...item, updatedAt: now }))
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([MEASUREMENTS, TOMBSTONES], 'readwrite')
+      const transaction = db.transaction([META, MEASUREMENTS, TOMBSTONES], 'readwrite')
       const store = transaction.objectStore(MEASUREMENTS)
       const graves = transaction.objectStore(TOMBSTONES)
       let failure: unknown
-      for (const item of items) {
-        // Точечный запрос по ключу, а не чтение всех надгробий: выгрузка с
-        // прибора приносит полсотни записей разом, и полный обход был бы
-        // полсотни лишних обходов.
-        const ask = graves.get(item.id)
-        ask.onsuccess = () => {
-          try {
-            if (ask.result && requireWrite) throw new Error('Измерение уже удалено. Правка не сохранена; введённые данные остались в форме.')
-            if (!ask.result) store.put(item)
-          } catch (error) { failure = error; transaction.abort() }
+      const abort = (error: unknown) => { failure = error; transaction.abort() }
+      withCurrentProfiles(transaction, items.map(item => item.person), () => {
+        for (const item of items) {
+          // Запросы в транзакции выполняются по порядку. К моменту ответа
+          // об удалении уже известна последняя зафиксированная версия строки.
+          const current = expected ? store.get(item.id) : null
+          const ask = graves.get(item.id)
+          ask.onsuccess = () => {
+            try {
+              if (ask.result && (requireWrite || expected)) throw new Error('Измерение уже удалено. Правка не сохранена. Введённые данные остались в форме.')
+              if (expected) {
+                if (!current?.result) throw new Error('Измерение больше недоступно. Правка не сохранена. Откройте историю заново.')
+                if (!sameMeasurement(current.result, expected)) {
+                  throw new Error('Измерение изменилось. Правка не сохранена. Откройте запись заново в истории.')
+                }
+              }
+              if (!ask.result) store.put(item)
+            } catch (error) { abort(error) }
+          }
         }
-      }
+      }, abort)
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Измерение не сохранено'))
     })
   },
 
-  async deleteMeasurement(id) {
-    await deleteWithTombstone(MEASUREMENTS, id, 'measurement', Date.now())
+  async addNewMeasurements(items, stamp = true) {
+    if (items.length === 0) return []
+    const db = await openDb()
+    const at = Date.now()
+    return new Promise<Measurement[]>((resolve, reject) => {
+      const transaction = db.transaction([META, MEASUREMENTS, TOMBSTONES], 'readwrite')
+      const readings = transaction.objectStore(MEASUREMENTS)
+      const graves = transaction.objectStore(TOMBSTONES)
+      const seen = new Set<string>()
+      const added: Measurement[] = []
+      let failure: unknown
+      const abort = (error: unknown) => { failure = error; transaction.abort() }
+      transaction.oncomplete = () => resolve(added)
+      transaction.onerror = () => reject(failure ?? transaction.error)
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Выгрузка измерений не сохранена'))
+      withCurrentProfiles(transaction, items.map(item => item.person), () => {
+        for (const item of items) {
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          const existing = readings.getKey(item.id)
+          const grave = graves.getKey(item.id)
+          // IndexedDB executes requests in order. Both lookups are complete here.
+          grave.onsuccess = () => {
+            if (existing.result !== undefined || grave.result !== undefined) return
+            const reading = stamp ? { ...item, updatedAt: at } : item
+            try {
+              readings.add(reading)
+              added.push(reading)
+            } catch (error) { abort(error) }
+          }
+        }
+      }, abort)
+    })
+  },
+
+  async deleteMeasurement(id, expected, owner = expected?.person) {
+    await deleteWithTombstone(MEASUREMENTS, id, 'measurement', Date.now(),
+      expected ? { expected: { ...expected }, owner } : undefined)
   },
 
   async restoreMeasurement(item) {
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([MEASUREMENTS, TOMBSTONES], 'readwrite')
+      const transaction = db.transaction([META, MEASUREMENTS, TOMBSTONES], 'readwrite')
       const id = `restored:${item.id}`
       const graves = transaction.objectStore(TOMBSTONES)
       const readings = transaction.objectStore(MEASUREMENTS)
-      const requests = [graves.get(item.id), graves.get(id), readings.get(id)]
-      let remaining = requests.length
       let failure: unknown
-      for (const request of requests) request.onsuccess = () => {
-        if (--remaining) return
-        try {
-          if (requests[1].result) throw new Error('Восстановленная запись уже удалена. Старую отмену удаления применить нельзя.')
-          if (!requests[0].result) throw new Error('Исходное удаление не найдено. Обновите дневник перед восстановлением.')
-          readings.delete(item.id)
-          if (requests[2].result) return // A repeated tap must not duplicate or overwrite the restored row.
-          readings.put({ ...item, id, updatedAt: Date.now() })
-        } catch (error) { failure = error; transaction.abort() }
-      }
+      const abort = (error: unknown) => { failure = error; transaction.abort() }
+      withCurrentProfiles(transaction, [item.person], () => {
+        const source = graves.get(item.id)
+        const grave = graves.get(id)
+        const restored = readings.get(id)
+        restored.onsuccess = () => {
+          try {
+            if (grave.result) throw new Error('Восстановленная запись уже удалена. Старую отмену удаления применить нельзя.')
+            if (!source.result) throw new Error('Исходное удаление не найдено. Обновите дневник перед восстановлением.')
+            readings.delete(item.id)
+            if (!restored.result) readings.put({ ...item, id, updatedAt: Date.now() })
+          } catch (error) { abort(error) }
+        }
+      }, abort)
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Восстановление прервано'))
@@ -383,39 +575,126 @@ export const webStorage: StoragePort = {
   },
 
   async saveSettings(settings) {
-    await tx(META, 'readwrite', (s) => s.put(settings, 'settings'))
+    const db = await openDb()
+    return new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction([META, CGM_SESSIONS], 'readwrite')
+      let failure: unknown
+      const abort = (error: unknown) => { failure = error; transaction.abort() }
+      transaction.oncomplete = () => resolve()
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Настройки не сохранены.'))
+      const meta = transaction.objectStore(META)
+      const roster = meta.get('settings')
+      const deleted = meta.get(DELETED_PROFILES)
+      deleted.onsuccess = () => {
+        try {
+          const current = roster.result as Partial<Settings> | undefined
+          const currentIds = new Set(current?.people?.map(person => person.id))
+          const nextIds = new Set(settings.people.map(person => person.id))
+          const deletedIds = new Set<string>(deleted.result ?? [])
+          // Settings snapshots can add a person. Removing one is a separate transaction.
+          if ([...currentIds].some(id => !nextIds.has(id)) || settings.people.some(({ id }) =>
+            !currentIds.has(id) && (deletedIds.has(id) || Object.hasOwn(current?.mergedPeople ?? {}, id)))) {
+            throw new ProfileChangedError()
+          }
+          if (hasNewMissingOwner(settings.mealTimers, current?.mealTimers, nextIds) ||
+              hasNewMissingOwner(settings.glucoseTimers, current?.glucoseTimers, nextIds) ||
+              hasNewMissingOwner(settings.notificationHistory, current?.notificationHistory, nextIds)) {
+            throw new ProfileChangedError()
+          }
+          const next = current?.mergedPeople
+            ? { ...settings, mergedPeople: { ...settings.mergedPeople, ...current.mergedPeople } }
+            : settings
+          writeRoster(transaction, META, normalizeSettings(next), abort)
+        } catch (error) { abort(error) }
+      }
+    })
   },
 
-  async mergePeopleData(data) {
+  async deletePerson(id, fallback) {
+    const db = await openDb()
+    return new Promise<Settings>((resolve, reject) => {
+      const transaction = db.transaction([META, MEASUREMENTS, REGIMENS, LABS, CGM_SESSIONS], 'readwrite')
+      const meta = transaction.objectStore(META)
+      const roster = meta.get('settings')
+      const readings = transaction.objectStore(MEASUREMENTS).getAll()
+      const regimens = transaction.objectStore(REGIMENS).getAll()
+      const labs = transaction.objectStore(LABS).getAll()
+      const sensor = transaction.objectStore(CGM_SESSIONS).index('person').getKey(id)
+      const deleted = meta.get(DELETED_PROFILES)
+      let next: Settings
+      let failure: unknown
+      transaction.oncomplete = () => resolve(next)
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Не удалось проверить записи. Повторите попытку.'))
+      deleted.onsuccess = () => {
+        try {
+          const persisted = roster.result as Partial<Settings> | undefined
+          const person = persisted?.people?.find(item => item.id === id)
+          if (!person) throw new ProfileChangedError('Человек уже удалён. Вернитесь к списку людей.')
+          const settings: Settings = { ...fallback, ...persisted }
+          if (settings.people.length <= 1) throw new Error('Нельзя удалить единственного человека в дневнике.')
+          const blockers = personDeletionBlockers(person, readings.result, regimens.result, labs.result, settings)
+          if (blockers.length) {
+            throw new Error(`Человек не удалён. Сохранены записи: ${blockers.map(({ label, count }) => `${label}: ${count}`).join('; ')}.`)
+          }
+          if (sensor.result !== undefined) throw new Error('Человек не удалён. Сохранена локальная история датчика. Сохраните исходный TSV и удалите импорт на экране «Сахар».')
+
+          next = normalizeSettings(collapsePersonal({
+            ...settings,
+            people: settings.people.filter(item => item.id !== id),
+            reminderPeople: settings.reminderPeople?.filter(owner => owner !== id),
+          }))
+          meta.put([...new Set<string>([...(deleted.result ?? []), id])], DELETED_PROFILES)
+          meta.put(next, 'settings')
+        } catch (error) {
+          failure = error
+          transaction.abort()
+        }
+      }
+    })
+  },
+
+  async mergePeopleData({ loser, winner, dropMeasurements }, fallback) {
     const db = await openDb()
     const by = await installIdOf(db)
-    const at = Date.now()
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([META, MEASUREMENTS, REGIMENS, LABS, TOMBSTONES], 'readwrite')
-      let failure: unknown = null
-      transaction.oncomplete = () => resolve()
+    return new Promise<Settings>((resolve, reject) => {
+      const transaction = db.transaction([...DIARY_STORES, CGM_SESSIONS], 'readwrite')
+      let result: Settings
+      let failure: unknown
+      transaction.oncomplete = () => resolve(result)
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Объединение не сохранено'))
-      try {
-        for (const [store, items] of [[MEASUREMENTS, data.measurements], [REGIMENS, data.regimens], [LABS, data.labs]] as const) {
-          for (const item of items) {
-            const grave = transaction.objectStore(TOMBSTONES).get(item.id)
-            grave.onsuccess = () => {
-              try { if (!grave.result) transaction.objectStore(store).put({ ...item, updatedAt: at }) }
-              catch (error) { failure = error; transaction.abort() }
+      readSnapshot(transaction, fallback, (current, saved) => {
+        try {
+          const settings = { ...fallback, ...saved, people: current.people }
+          const data = mergePeople(settings, current.measurements, current.regimens, current.labs, { loser, winner }, { dropMeasurements })
+          if (!data) {
+            const alreadyMerged = loser !== winner && settings.mergedPeople?.[loser] === winner &&
+              settings.people.some(person => person.id === winner)
+            if (!alreadyMerged) throw new Error('Состав семьи изменился. Выберите человека заново.')
+            result = normalizeSettings(settings)
+            return
+          }
+          const at = Date.now()
+          const buried = new Map(current.tombstones.map(grave => [grave.id, grave]))
+          // Moving a regimen between profiles does not edit its schedule.
+          const regimens = data.regimens.map(item => !item.legacySchedule && item.scheduleUpdatedAt === undefined
+            ? { ...item, scheduleUpdatedAt: item.updatedAt ?? 0 }
+            : item)
+          for (const [name, items] of [[MEASUREMENTS, data.measurements], [REGIMENS, regimens], [LABS, data.labs]] as const) {
+            const store = transaction.objectStore(name)
+            for (const item of items) {
+              if (!buried.has(item.id)) store.put({ ...item, updatedAt: at })
             }
           }
-        }
-        for (const id of data.removed) {
-          transaction.objectStore(MEASUREMENTS).delete(id)
-          const grave = transaction.objectStore(TOMBSTONES).get(id)
-          grave.onsuccess = () => {
-            try { if (!grave.result || grave.result.at < at) transaction.objectStore(TOMBSTONES).put({ id, kind: 'measurement', at, by } satisfies Tombstone) }
-            catch (error) { failure = error; transaction.abort() }
+          for (const id of data.removed) {
+            transaction.objectStore(MEASUREMENTS).delete(id)
+            const grave = buried.get(id)
+            if (!grave || grave.at < at) transaction.objectStore(TOMBSTONES).put({ id, kind: 'measurement', at, by } satisfies Tombstone)
           }
-        }
-        transaction.objectStore(META).put(data.settings, 'settings')
-      } catch (error) { failure = error; transaction.abort() }
+          result = normalizeSettings({ ...settings, ...data.settings })
+          writeRoster(transaction, META, result, error => { failure = error; transaction.abort() })
+        } catch (error) { failure = error; transaction.abort() }
+      })
     })
   },
 
@@ -473,28 +752,27 @@ export const webStorage: StoragePort = {
     if (stamp) item = { ...item, updatedAt: Date.now() }
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([REGIMENS, TOMBSTONES], 'readwrite')
+      const transaction = db.transaction([META, REGIMENS, TOMBSTONES], 'readwrite')
       let failure: unknown = null
+      const abort = (error: unknown) => { failure = error; transaction.abort() }
       // A user edit must also reject a concurrently deleted medicine.
       // Imports retain their historical skip semantics for the course itself.
       const ids = requireWrite ? [item.id, item.medicineId] : [item.id]
       let pending = ids.length
       let removed = false
-      for (const id of ids) {
-        const ask = transaction.objectStore(TOMBSTONES).get(id)
-        ask.onsuccess = () => {
-          removed ||= !!ask.result
-          if (--pending) return
-          try {
-            if (removed && requireWrite) {
-              failure = new Error('Курс или препарат удалён на другом устройстве. Вернитесь в аптечку и обновите список.')
-              transaction.abort()
-              return
-            }
-            if (!removed) transaction.objectStore(REGIMENS).put(item)
-          } catch (error) { failure = error; transaction.abort() }
+      withCurrentProfiles(transaction, [item.person], () => {
+        for (const id of ids) {
+          const ask = transaction.objectStore(TOMBSTONES).get(id)
+          ask.onsuccess = () => {
+            removed ||= !!ask.result
+            if (--pending) return
+            try {
+              if (removed && requireWrite) throw new Error('Курс или препарат удалён на другом устройстве. Вернитесь в аптечку и обновите список.')
+              if (!removed) transaction.objectStore(REGIMENS).put(item)
+            } catch (error) { abort(error) }
+          }
         }
-      }
+      }, abort)
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new DOMException('Запись отменена', 'AbortError'))
@@ -506,23 +784,26 @@ export const webStorage: StoragePort = {
     const stamp = Date.now()
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([REGIMENS, MEDICINES, TOMBSTONES], 'readwrite')
+      const transaction = db.transaction([META, REGIMENS, MEDICINES, TOMBSTONES], 'readwrite')
       let pending = 2
       let removed = false
       let failure: unknown = null
+      const abort = (error: unknown) => { failure = error; transaction.abort() }
       const completeCheck = (request: IDBRequest) => {
         removed ||= !!request.result
         if (--pending) return
-        if (removed) { failure = new Error('Препарат или курс удалён'); transaction.abort(); return }
         try {
+          if (removed) throw new Error('Препарат или курс удалён')
           transaction.objectStore(REGIMENS).put({...regimen, updatedAt: stamp})
           if (medicine) transaction.objectStore(MEDICINES).put({...medicine, updatedAt: stamp})
-        } catch (error) { failure = error; transaction.abort() }
+        } catch (error) { abort(error) }
       }
-      for (const id of [regimen.id, regimen.medicineId]) {
-        const request = transaction.objectStore(TOMBSTONES).get(id)
-        request.onsuccess = () => completeCheck(request)
-      }
+      withCurrentProfiles(transaction, [regimen.person], () => {
+        for (const id of [regimen.id, regimen.medicineId]) {
+          const request = transaction.objectStore(TOMBSTONES).get(id)
+          request.onsuccess = () => completeCheck(request)
+        }
+      }, abort)
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Приём не сохранён'))
@@ -542,15 +823,18 @@ export const webStorage: StoragePort = {
     if (stamp) item = { ...item, updatedAt: Date.now() }
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([LABS, TOMBSTONES], 'readwrite')
+      const transaction = db.transaction([META, LABS, TOMBSTONES], 'readwrite')
       let failure: unknown
-      const ask = transaction.objectStore(TOMBSTONES).get(item.id)
-      ask.onsuccess = () => {
-        try {
-          if (ask.result && requireWrite) throw new Error('Анализ уже удалён. Правка не сохранена; введённые данные остались в форме.')
-          if (!ask.result) transaction.objectStore(LABS).put(item)
-        } catch (error) { failure = error; transaction.abort() }
-      }
+      const abort = (error: unknown) => { failure = error; transaction.abort() }
+      withCurrentProfiles(transaction, [item.owner], () => {
+        const ask = transaction.objectStore(TOMBSTONES).get(item.id)
+        ask.onsuccess = () => {
+          try {
+            if (ask.result && requireWrite) throw new Error('Анализ уже удалён. Правка не сохранена; введённые данные остались в форме.')
+            if (!ask.result) transaction.objectStore(LABS).put(item)
+          } catch (error) { abort(error) }
+        }
+      }, abort)
       transaction.oncomplete = () => resolve()
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Анализ не сохранён'))

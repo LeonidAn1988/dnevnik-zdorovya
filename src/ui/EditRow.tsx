@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { GLUCOSE_CONTEXT_LABELS, type BpReading, type GlucoseContext, type GlucoseReading, GLUCOSE_CONTEXT_ORDER, GLUCOSE_CONTEXT_SHORT } from '../types'
+import { GLUCOSE_CONTEXT_LABELS, type BpReading, type GlucoseContext, type GlucoseReading, type Measurement, GLUCOSE_CONTEXT_ORDER, GLUCOSE_CONTEXT_SHORT } from '../types'
 import { NumberField } from './NumberField'
 import { Banner } from './bits'
 import { toLocalInput } from '../logic/when'
@@ -12,6 +12,26 @@ import { toLocalInput } from '../logic/when'
  * месте, окружение остаётся видимым, отмена возвращает всё как было.
  */
 
+// И правку, и удаление сверяем со снимком на момент открытия формы.
+// После обновления списка reading с тем же id уже может быть другим.
+function useEditorState<T extends Measurement>(reading: T, onDelete?: (original: T) => Promise<void>) {
+  const [original] = useState(reading)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function remove() {
+    if (!onDelete || busy) return
+    setBusy(true)
+    try {
+      await onDelete(original)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Не удалось удалить запись. Проверьте историю.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { original, error, setError, busy, setBusy, remove: onDelete ? remove : undefined }
+}
 
 function Actions({
   onCancel,
@@ -51,10 +71,10 @@ export function BpEditor({
   onDelete,
 }: {
   reading: BpReading
-  onSave: (next: BpReading) => Promise<void>
+  onSave: (next: BpReading, expected: BpReading) => Promise<void>
   onCancel: () => void
   /** Убрать запись. Живёт здесь, а не в строке списка: см. `Actions`. */
-  onDelete?: () => void
+  onDelete?: (original: BpReading) => Promise<void>
 }) {
   const [sys, setSys] = useState(String(reading.sys))
   const [dia, setDia] = useState(String(reading.dia))
@@ -62,11 +82,11 @@ export function BpEditor({
   const [when, setWhen] = useState(() => toLocalInput(reading.ts))
   const [arm, setArm] = useState<'' | 'left' | 'right'>(reading.arm ?? '')
   const [note, setNote] = useState(reading.note ?? '')
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const { original, busy, setBusy, error, setError, remove } = useEditorState(reading, onDelete)
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
+    if (busy) return
     const sysValue = Number(sys)
     const diaValue = Number(dia)
     if (!Number.isFinite(sysValue) || sysValue < 40 || sysValue > 300) return setError('Верхнее давление — от 40 до 300')
@@ -79,14 +99,14 @@ export function BpEditor({
     setBusy(true)
     try {
       await onSave({
-        ...reading,
+        ...original,
         ts,
         sys: Math.round(sysValue),
         dia: Math.round(diaValue),
         bpm: Number.isFinite(pulse) && pulse > 0 ? Math.round(pulse) : null,
         arm: arm || undefined,
         note: note.trim() || undefined,
-      })
+      }, original)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Не удалось сохранить правку. Введённые данные остались в форме.')
     } finally {
@@ -95,7 +115,7 @@ export function BpEditor({
   }
 
   return (
-    <form className="editrow" onSubmit={submit}>
+    <form className="editrow" data-busy={busy || undefined} onSubmit={submit}>
       <div className="editrow__grid">
         <NumberField label="Верхнее" value={sys} onChange={setSys} min={40} max={300} start={120} size="compact" autoFocus />
         <NumberField label="Нижнее" value={dia} onChange={setDia} min={20} max={250} start={80} size="compact" />
@@ -124,7 +144,7 @@ export function BpEditor({
         </div>
       )}
 
-      <Actions onCancel={onCancel} onDelete={onDelete} busy={busy} />
+      <Actions onCancel={onCancel} onDelete={remove} busy={busy} />
     </form>
   )
 }
@@ -136,19 +156,19 @@ export function GlucoseEditor({
   onDelete,
 }: {
   reading: GlucoseReading
-  onSave: (next: GlucoseReading) => Promise<void>
+  onSave: (next: GlucoseReading, expected: GlucoseReading) => Promise<void>
   onCancel: () => void
-  onDelete?: () => void
+  onDelete?: (original: GlucoseReading) => Promise<void>
 }) {
   const [value, setValue] = useState(String(reading.mmol).replace('.', ','))
   const [context, setContext] = useState<GlucoseContext>(reading.context)
   const [when, setWhen] = useState(() => toLocalInput(reading.ts))
   const [note, setNote] = useState(reading.note ?? '')
-  const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const { original, busy, setBusy, error, setError, remove } = useEditorState(reading, onDelete)
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
+    if (busy) return
     const mmol = Number(value.replace(',', '.'))
     if (!Number.isFinite(mmol) || mmol <= 0.5 || mmol > 50) return setError('Сахар — обычно от 2 до 25 ммоль/л')
     const ts = new Date(when).getTime()
@@ -157,12 +177,12 @@ export function GlucoseEditor({
     setBusy(true)
     try {
       await onSave({
-        ...reading,
+        ...original,
         ts,
         mmol: Math.round(mmol * 10) / 10,
         context,
         note: note.trim() || undefined,
-      })
+      }, original)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Не удалось сохранить правку. Введённые данные остались в форме.')
     } finally {
@@ -171,7 +191,7 @@ export function GlucoseEditor({
   }
 
   return (
-    <form className="editrow" onSubmit={submit}>
+    <form className="editrow" data-busy={busy || undefined} onSubmit={submit}>
       <div className="editrow__grid">
         <NumberField
           label="Сахар"
@@ -214,7 +234,7 @@ export function GlucoseEditor({
         </div>
       )}
 
-      <Actions onCancel={onCancel} onDelete={onDelete} busy={busy} />
+      <Actions onCancel={onCancel} onDelete={remove} busy={busy} />
     </form>
   )
 }

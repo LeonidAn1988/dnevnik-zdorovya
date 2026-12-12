@@ -1,6 +1,7 @@
 package io.github.leonidan1988.omronbp;
 
 import com.getcapacitor.BridgeActivity;
+import io.github.leonidan1988.omronbp.cgm.CgmWakeReceiver;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -11,5 +12,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BackupFile.class);
         registerPlugin(Updater.class);
         super.onCreate(savedInstanceState);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        CgmWakeReceiver.resumeIfConfigured(this);
     }
 }

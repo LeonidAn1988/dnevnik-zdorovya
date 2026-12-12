@@ -207,6 +207,13 @@ interface Slot {
   overdue: boolean
 }
 
+function activeTimer(row: Slot, timers: MealTimer[], now: number) {
+  return timers.find(timer =>
+    timer.regimenId === row.medicine.regimenId && timer.plannedAt === row.planned &&
+    timer.kind === (row.medicine.meal === 'before' ? 'eat' : 'dose') &&
+    timer.person === row.medicine.person && !timer.cancelledAt && timer.dueAt > now)
+}
+
 function needsConfirmation(row: Slot, day: number, now: number) {
   return row.takenAt === null && (!row.medicine.autoDeduct || (!!row.medicine.mealMinutes && (row.medicine.meal === 'before' || row.medicine.meal === 'after') && startOfDay(day) === startOfDay(now)))
 }
@@ -284,18 +291,8 @@ export function Intake({
   const [restOpen, setRestOpen] = useState(false)
   const [completedOpen, setCompletedOpen] = useState(false)
   const restRef = useRef<HTMLDetailsElement>(null)
-  const transferIntent = useRef(0)
-  const focusScope = useRef('')
-  focusScope.current = scopeKey + ':' + startOfDay(selected)
-  useEffect(() => {
-    const moved = () => { transferIntent.current++ }
-    document.addEventListener('focusin', moved)
-    document.addEventListener('pointerdown', moved, true)
-    return () => {
-      document.removeEventListener('focusin', moved)
-      document.removeEventListener('pointerdown', moved, true)
-    }
-  }, [])
+  // Keep the last edited time in its current section for a visible, in-place undo.
+  const [anchor, setAnchor] = useState<{ planned: number; inRest: boolean; index: number; scope: string } | null>(null)
   const [collapseAllSignal, setCollapseAllSignal] = useState(0)
   const [collapseAllParts, setCollapseAllParts] = useState<DayPart[]>([])
 
@@ -321,6 +318,7 @@ export function Intake({
     setShowFullDay(false)
     setRestOpen(false)
     setCompletedOpen(false)
+    setAnchor(null)
   }, [scopeKey, startOfDay(selected)])
 
   // Время идёт: без обновления «пора принять» не станет «время прошло», пока
@@ -368,59 +366,58 @@ export function Intake({
   const left = slots.filter(row => needsConfirmation(row, selected, now)).length
   const future = startOfDay(selected) > startOfDay(now)
   const canExpandCompleted = modern && byPart.some(({ rows }) => canCollapsePart(rows, selected, now, future, onMealTimer, modern))
-  const orderedParts = modern && !future ? [...byPart].sort((a, b) => {
-    const priority = (rows: Slot[]) => {
-      const hasActiveEatTimer = rows.some(row => mealTimers.some(timer =>
-        timer.kind === 'eat' && timer.regimenId === row.medicine.regimenId &&
-        timer.plannedAt === row.planned && timer.person === row.medicine.person &&
-        !timer.cancelledAt && timer.dueAt > now
-      ))
-      if (hasActiveEatTimer) return 0
-      if (!rows.some(row => needsConfirmation(row, selected, now))) return 2
-      const canStartMealTimer = rows.some(row => startOfDay(selected) === startOfDay(now) && (
-        (row.medicine.meal === 'after' && row.medicine.mealMinutes && row.takenAt === null) ||
-        (row.medicine.autoDeduct && row.medicine.meal === 'before' && row.medicine.mealMinutes && row.takenAt === null)
-      ))
-      const firstTime = rows.map(row => row.time).sort()[0]
-      return canStartMealTimer || partWindowOpen(selected, firstTime, now) ? 0 : 1
+  // On Today each time stands on its own. In the calendar keep the day-part
+  // headings, but never let an earlier row unlock a later one.
+  const groups = todayOnly ? byPart.flatMap(({ part, rows }) =>
+    [...new Set(rows.map(row => row.time))].map(time => ({ part, rows: rows.filter(row => row.time === time) }))
+  ) : byPart
+  const priority = (rows: Slot[]) => {
+    if (rows.some(row => activeTimer(row, mealTimers, now))) return 0
+    const pending = rows.filter(row => needsConfirmation(row, selected, now))
+    if (pending.some(row => partWindowOpen(selected, row.time, now))) return 1
+    if (pending.length) return 2
+    return 3
+  }
+  const ordered = modern && !future ? [...groups].sort((a, b) => priority(a.rows) - priority(b.rows)) : groups
+  const compactClear = presentation === 'clear' && todayOnly && !fullDay
+  const completed = todayOnly ? ordered.filter(({ rows }) =>
+    canCollapsePart(rows, selected, now, future, onMealTimer, modern)
+  ) : []
+  // A before-meal timer can be restarted after cancellation. That keeps the
+  // slot out of "completed" even if all its medicines are marked. Keep its
+  // undo visible too, without letting it displace the next available dose.
+  const pinned = todayOnly && anchor?.scope === scopeKey
+    ? ordered.find(group => group.rows[0].planned === anchor.planned &&
+      !group.rows.some(row => needsConfirmation(row, selected, now)))
+    : undefined
+  const current = ordered.filter(group => !completed.includes(group) && group !== pinned)
+  const focusedGroups = compactClear ? current.slice(0, 1) : current
+  const remainingGroups = compactClear ? current.slice(1) : []
+  // Never move a freshly completed slot underneath quick actions. Keep just
+  // that receipt in its former position until the next mark or navigation.
+  if (anchor && pinned) {
+    const section = anchor.inRest && compactClear ? remainingGroups : focusedGroups
+    section.splice(anchor.index, 0, pinned)
+  }
+  const completedGroups = completed.filter(group => group !== pinned)
+  function card(group: typeof ordered[number], area: 'main' | 'rest' | 'completed') {
+    const { part, rows } = group
+    const featured = compactClear && area === 'main'
+    const onAction: typeof onMark = (id, planned, undo) => {
+      if (todayOnly && !undo) {
+        const inRest = area === 'rest'
+        const index = (inRest ? remainingGroups : focusedGroups).indexOf(group)
+        setAnchor({ planned, inRest, index, scope: scopeKey })
+      }
+      return onMark(id, planned, undo)
     }
-    const delta = priority(a.rows) - priority(b.rows)
-    return delta || DAY_PARTS.indexOf(a.part) - DAY_PARTS.indexOf(b.part)
-  }) : byPart
-
-  // C changes disclosure only. Select from the same ordered parts, then keep
-  // every medicine at that time visible; no independent medical priority.
-  const completedGroups = todayOnly ? orderedParts.filter(({ rows }) => canCollapsePart(rows, selected, now, future, onMealTimer, modern)) : []
-  const currentGroups = todayOnly ? orderedParts.filter(group => !completedGroups.includes(group)) : orderedParts
-  const focusedPart = currentGroups[0]
-  const focusedRow = focusedPart?.rows.find(row => mealTimers.some(timer =>
-    timer.regimenId === row.medicine.regimenId && timer.plannedAt === row.planned &&
-    timer.person === row.medicine.person && !timer.cancelledAt && timer.dueAt > now))
-    ?? focusedPart?.rows.find(row => needsConfirmation(row, selected, now)) ?? focusedPart?.rows[0]
-  const compactClear = presentation === 'clear' && !fullDay && startOfDay(selected) === startOfDay(now)
-  const focusedGroups = compactClear && focusedPart && focusedRow
-    ? [{ part: focusedPart.part, rows: focusedPart.rows.filter(row => row.time === focusedRow.time) }]
-    : currentGroups
-  const remainingGroups = compactClear ? currentGroups.map(group => ({ ...group,
-    rows: group.rows.filter(row => group.part !== focusedPart?.part || row.time !== focusedRow?.time),
-  })).filter(group => group.rows.length > 0) : []
-  const markVisible: typeof onMark = async (...args) => {
-    // Keep the just-completed group reachable for Undo when the next group
-    // becomes the primary action.
-    if (compactClear) setRestOpen(true)
-    if (todayOnly) setCompletedOpen(true)
-    const source = document.activeElement
-    const intent = transferIntent.current
-    const scope = focusScope.current
-    await onMark(...args)
-    if ((compactClear || todayOnly) && source instanceof HTMLElement) requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (intent !== transferIntent.current || scope !== focusScope.current) return
-      const active = document.activeElement
-      if (active !== source && !(active === document.body && !source.isConnected)) return
-      const row = rootRef.current?.querySelector<HTMLElement>(`[data-regimen="${CSS.escape(args[0])}"][data-planned="${args[1]}"]`)
-      const target = row?.querySelector<HTMLButtonElement>(args[2] ? '[data-dose-action="mark"]' : '.dose__undo')
-      if (target && !target.disabled) target.focus({ preventScroll: true })
-    }))
+    const key = [scopeKey, startOfDay(selected), part, todayOnly ? rows[0].time : ''].join('-')
+    return <PartCard key={key} part={part} rows={rows} future={future} day={selected} now={now}
+      owner={имя} featured={featured} onMark={onAction} onMealTimer={onMealTimer}
+      onCancelMealTimer={onCancelMealTimer} mealTimers={mealTimers} presentation={presentation}
+      compactHeading={todayOnly} modern={modern} expand={openPart === part}
+      expandAll={showFullDay || area === 'completed' || todayOnly}
+      collapseAllSignal={collapseAllSignal} collapseAllPart={collapseAllParts.includes(part)} />
   }
 
   return (
@@ -446,7 +443,7 @@ export function Intake({
           {slots.length === 0
             ? 'приёмов нет'
             : left === 0
-              ? 'всё отмечено'
+              ? slots.some(row => row.takenAt !== null) ? 'Больше нет приёмов для отметки' : 'Отметки не нужны'
               : future
                 ? `приёмов: ${slots.length}`
                 : `осталось отметить: ${left}`}
@@ -479,16 +476,11 @@ export function Intake({
         </div>
       )}
 
-      {todayOnly && currentGroups.length === 0 && slots.length > 0 && <p className="intake-day-complete" role="status">Нет приёмов, ожидающих отметки.</p>}
-      {focusedGroups.map(({ part, rows }) => (
-        <PartCard key={`${scopeKey}-${startOfDay(selected)}-${part}`} part={part} rows={rows} future={future} day={selected} now={now} featured={compactClear} onMark={markVisible} onMealTimer={onMealTimer} onCancelMealTimer={onCancelMealTimer} mealTimers={mealTimers} presentation={presentation} compactHeading={todayOnly} modern={modern} expand={openPart === part} expandAll={showFullDay} collapseAllSignal={collapseAllSignal} collapseAllPart={collapseAllParts.includes(part)} />
-      ))}
+      {focusedGroups.map(group => card(group, 'main'))}
       {remainingGroups.length > 0 && <details ref={restRef} className="concept-rest-day" open={showFullDay || restOpen}
         onToggle={event => setRestOpen(event.currentTarget.open)}>
         <summary>Остальной день · {remainingGroups.reduce((count, group) => count + group.rows.length, 0)} приёмов</summary>
-        <div className="stack">{remainingGroups.map(({ part, rows }) =>
-          <PartCard key={`${scopeKey}-${startOfDay(selected)}-${part}`} part={part} rows={rows} future={future} day={selected} now={now} onMark={onMark} onMealTimer={onMealTimer} onCancelMealTimer={onCancelMealTimer} mealTimers={mealTimers} presentation={presentation} compactHeading={todayOnly} modern={modern} expand={openPart === part} expandAll={showFullDay} collapseAllSignal={collapseAllSignal} collapseAllPart={collapseAllParts.includes(part)} />
-        )}</div>
+        <div className="stack">{remainingGroups.map(group => card(group, 'rest'))}</div>
       </details>}
       {measurementTask}
       {presentation !== 'clear' && quickActions}
@@ -496,7 +488,7 @@ export function Intake({
       {presentation === 'clear' && quickActions}
       {completedGroups.length > 0 && <details className="today-completed" open={completedOpen} onToggle={event => setCompletedOpen(event.currentTarget.open)}>
         <summary>Выполненное и автосписание · {completedGroups.reduce((count, group) => count + group.rows.length, 0)}</summary>
-        <div className="stack">{completedGroups.map(({ part, rows }) => <PartCard key={`${scopeKey}-${startOfDay(selected)}-${part}`} part={part} rows={rows} future={future} day={selected} now={now} onMark={onMark} onMealTimer={onMealTimer} onCancelMealTimer={onCancelMealTimer} mealTimers={mealTimers} presentation={presentation} compactHeading={todayOnly} modern={modern} expandAll />)}</div>
+        <div className="stack">{completedGroups.map(group => card(group, 'completed'))}</div>
       </details>}
       {todayOnly && slots.length > 0 && onAddMedicine && <button type="button" className="concept-text-link intake-add-course" onClick={onAddMedicine}>Добавить приём</button>}
     </div>
@@ -511,6 +503,7 @@ export function Intake({
  * оно стоит у каждой строки.
  */
 function PartCard({
+  owner,
   part,
   rows,
   future,
@@ -529,10 +522,11 @@ function PartCard({
   collapseAllSignal = 0,
   collapseAllPart = false,
 }: {
+  owner?: string | null
   part: DayPart
   rows: Slot[]
   future: boolean
-  /** Выбранный день и текущее время — для окна части суток. */
+  /** Выбранный день и текущее время для проверки каждого планового времени. */
   day: number
   now: number
   onMark: (id: string, plannedTs: number, undo?: boolean) => Promise<void>
@@ -551,12 +545,23 @@ function PartCard({
   const needsMark = (row: Slot) => needsConfirmation(row, day, now)
   const done = rows.every(row => !needsMark(row))
   const [занят, setЗанят] = useState(false)
+  const writing = useRef(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const [confirmKey, ask] = useState<string | null>(null)
+  const sheet = useRef<HTMLDialogElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const actionButtons = useRef(new Map<string, { mark?: HTMLButtonElement; undo?: HTMLButtonElement }>())
   const rowsRef = useRef(rows)
   rowsRef.current = rows
   const focusIntent = useRef(0)
-  const focusAfterMark = useRef<{ key: string; action: 'mark' | 'undo'; source: HTMLElement; intent: number; before: number | null } | null>(null)
+  const focusAfterMark = useRef<{
+    key: string
+    action: 'mark' | 'undo'
+    source: HTMLElement
+    intent: number
+    before: number | null
+    scrollTop?: number
+  } | null>(null)
   const actionKey = (row: Slot) => `${row.medicine.regimenId}:${row.planned}`
   const actionRef = (row: Slot, action: 'mark' | 'undo') => (button: HTMLButtonElement | null) => {
     const key = actionKey(row)
@@ -591,6 +596,9 @@ function PartCard({
     }
     const button = actionButtons.current.get(pending.key)?.[pending.action]
     ;(button ?? cardRef.current)?.focus({ preventScroll: true })
+    // Completing a dose can reorder the groups and remove a header control.
+    // Keep the viewport at the closest scroll position the new page supports.
+    if (pending.scrollTop !== undefined) window.scrollTo({ top: pending.scrollTop, behavior: 'instant' })
     focusAfterMark.current = null
   }, [rows])
 
@@ -599,11 +607,23 @@ function PartCard({
       focusIntent.current += 1
       focusAfterMark.current = null
     }
+    const keepUserScroll = () => {
+      if (focusAfterMark.current) focusAfterMark.current.scrollTop = undefined
+    }
+    const keepKeyboardScroll = (event: KeyboardEvent) => {
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(event.key)) keepUserScroll()
+    }
     document.addEventListener('focusin', cancelIfUserMoved)
     document.addEventListener('pointerdown', cancelIfUserMoved, true)
+    document.addEventListener('wheel', keepUserScroll, { passive: true })
+    document.addEventListener('touchmove', keepUserScroll, { passive: true })
+    document.addEventListener('keydown', keepKeyboardScroll)
     return () => {
       document.removeEventListener('focusin', cancelIfUserMoved)
       document.removeEventListener('pointerdown', cancelIfUserMoved, true)
+      document.removeEventListener('wheel', keepUserScroll)
+      document.removeEventListener('touchmove', keepUserScroll)
+      document.removeEventListener('keydown', keepKeyboardScroll)
     }
   }, [])
 
@@ -615,82 +635,54 @@ function PartCard({
     }))
   }
 
-  async function markDose(row: Slot, undo = false, source?: HTMLElement) {
-    const key = actionKey(row)
-    const origin = source ?? (document.activeElement instanceof HTMLElement ? document.activeElement : cardRef.current)
+  async function markDoses(batch: Slot[], undo: boolean, source?: HTMLElement) {
+    const last = batch.at(-1)
+    if (!last || writing.current) return
+    if (batch.length > 1 && (undo || batch.some(row => row.planned !== last.planned || !open(row)))) return
+    writing.current = true
+    setЗанят(true)
+    setFailure(null)
     const pending = {
-      key,
+      key: actionKey(last),
       action: undo ? 'mark' as const : 'undo' as const,
-      source: origin ?? document.body,
+      source: source ?? document.body,
       intent: focusIntent.current,
-      before: row.takenAt,
+      before: last.takenAt,
+      scrollTop: window.scrollY,
     }
     focusAfterMark.current = pending
     try {
-      await onMark(row.medicine.regimenId, undo ? row.takenAt! : row.planned, undo)
-    } catch (error) {
-      if (focusAfterMark.current === pending) focusAfterMark.current = null
-      throw error
-    }
-    // Some storage adapters report a write failure through UI state while
-    // resolving this callback. If the row did not change, discard the focus
-    // request after React has had a frame to commit a successful refresh.
-    clearIfUnchanged(pending)
-  }
-
-  /**
-   * Открыто ли окно этой части суток.
-   *
-   * До открытия у строк нет кнопок — только серое «с 19:00». Иначе утром
-   * единственными синими кнопками на экране оказывались вечерние, и человек
-   * отмечал вечерний приём в десять утра. Кто раскладывает таблетницу заранее,
-   * идёт через «Отметить заранее» с вопросом — осознанно, а не мимоходом.
-   * Разрешение живёт до смены дня: на другую дату оно не переносится.
-   */
-  const первоеВремя = [...rows].map((row) => row.time).sort()[0]
-  const открыто = !future && partWindowOpen(day, первоеВремя, now)
-  const [досрочно, setДосрочно] = useState(false)
-  const [спросить, setСпросить] = useState(false)
-  useEffect(() => {
-    setДосрочно(false)
-    setСпросить(false)
-  }, [day])
-  const можно = открыто || досрочно
-
-  // Что в этой карточке ещё не отмечено. Препараты с автосписанием не считаем:
-  // кнопки «Принял» у них нет вовсе, и отмечать за них нечего.
-  const неотмеченных = rows.filter(needsMark)
-
-  async function принятьВсё(group: Slot[], source: HTMLElement) {
-    setЗанят(true)
-    const pendingRows = group.filter(needsMark)
-    const last = pendingRows.at(-1)
-    const pending = last ? { key: actionKey(last), action: 'undo' as const, source, intent: focusIntent.current, before: last.takenAt } : null
-    if (pending) focusAfterMark.current = pending
-    try {
-      // По очереди, а не разом: каждая отметка меняет остаток препарата, и
-      // параллельная запись затёрла бы соседнюю — обе читают одно состояние.
-      for (const row of pendingRows) {
-        await onMark(row.medicine.regimenId, row.planned)
+      // Каждая запись меняет общий остаток. При отказе прерываем группу,
+      // сохраняя уже записанные отметки и указывая, на какой остановились.
+      for (const row of batch) {
+        try {
+          await onMark(row.medicine.regimenId, undo ? row.takenAt! : row.planned, undo)
+        } catch {
+          if (focusAfterMark.current === pending) focusAfterMark.current = null
+          setFailure(`${row.medicine.name} · ${row.time}. Не удалось подтвердить сохранение. Проверьте отметки и повторите действие, если нужно.`)
+          return
+        }
       }
-      if (pending) clearIfUnchanged(pending)
-    } catch (error) {
-      if (pending && focusAfterMark.current === pending) focusAfterMark.current = null
-      throw error
+      clearIfUnchanged(pending)
     } finally {
+      writing.current = false
       setЗанят(false)
     }
   }
+
+  const open = (row: Slot) => !future && partWindowOpen(day, row.time, now)
+  const confirming = rows.find(row => actionKey(row) === confirmKey && needsMark(row))
+  useLayoutEffect(() => {
+    const dialog = sheet.current
+    if (!dialog) return
+    dialog.showModal()
+    return () => dialog.close()
+  }, [confirmKey, Boolean(confirming)])
+
+  const неотмеченных = rows.filter(needsMark)
+
   const времена = [...new Set(rows.map((row) => row.time))].sort()
   const часыКарточки = времена.length > 1 ? `${времена[0]}–${времена[времена.length - 1]}` : времена[0]
-  const activeMealTimer = (row: Slot) => mealTimers.find(timer =>
-    timer.regimenId === row.medicine.regimenId &&
-    timer.plannedAt === row.planned &&
-    timer.kind === (row.medicine.meal === 'before' ? 'eat' : 'dose') &&
-    timer.person === row.medicine.person &&
-    !timer.cancelledAt &&
-    timer.dueAt > now
-  )
   const canCollapse = canCollapsePart(rows, day, now, future, onMealTimer, modern)
   const [collapsed, setCollapsed] = useState(() => canCollapse && !expand && !expandAll)
   const previouslyCollapsible = useRef(canCollapse)
@@ -726,29 +718,30 @@ function PartCard({
         {isCollapsed ? 'Показать приёмы' : 'Свернуть выполненное'} · {onlyAutomatic ? 'запас списывается автоматически' : неотмеченных.length === 0 ? 'всё отмечено' : `осталось ${неотмеченных.length}`}
       </button>}
 
+      {failure && <p role="alert">{failure}</p>}
       {isCollapsed ? <ul className="doses doses--summary" aria-label={`${DAY_PART_TITLE[part]} — выполненные приёмы`}>
         {rows.map(row => <li className="dose" data-regimen={row.medicine.regimenId} data-planned={row.planned} key={`${row.medicine.regimenId}-${row.time}`}>
           <span className="dose__body">
             <span className="dose__name">{row.medicine.name}</span>
             {row.medicine.autoDeduct
               ? <span className="dose__extra">Запас списывается автоматически; это не подтверждает приём</span>
-              : <span className="dose__done">✓ принято <button ref={actionRef(row, 'undo')} className="dose__undo" onClick={event => { setCollapsed(false); void markDose(row, true, event.currentTarget) }}>убрать отметку</button></span>}
+              : <span className="dose__done">✓ принято <button ref={actionRef(row, 'undo')} className="dose__undo" aria-disabled={занят} onClick={event => { setCollapsed(false); void markDoses([row], true, event.currentTarget) }}>убрать отметку</button></span>}
           </span>
           <span className="dose__time">{row.time}</span>
         </li>)}
       </ul> : <>
 
-      {(['before', 'any', 'during', 'after'] as const).map(meal => {
-        const group = rows.filter(row => (row.medicine.meal ?? 'any') === meal)
+      {времена.flatMap(time => (['before', 'any', 'during', 'after'] as const).map(meal => {
+        const group = rows.filter(row => row.time === time && (row.medicine.meal ?? 'any') === meal)
         if (!group.length) return null
         const remaining = group.filter(needsMark)
-        const sameTime = new Set(group.map(row => row.time)).size === 1
-        return <section className="intake__meal" key={meal} aria-label={MEAL_TITLE[meal]}>
-          <h3>{MEAL_TITLE[meal]}{featured && sameTime && group.length > 0 && <span> · {group[0].time}</span>}</h3>
+        return <section className="intake__meal" key={time + meal} aria-label={MEAL_TITLE[meal]}>
+          <h3>{MEAL_TITLE[meal]}{featured && <span> · {group[0].time}</span>}</h3>
           {meal === 'before' && group.some(r => r.medicine.mealMinutes) && <p className="muted">После «Принял» таймер напомнит, когда можно есть.</p>}
           {meal === 'after' && group.some(r => r.medicine.mealMinutes) && <p className="muted">Нажмите «Закончил есть», чтобы запустить отсчёт до приёма.</p>}
-          {можно && remaining.length > 1 && <button className="btn" disabled={занят} onClick={event => void принятьВсё(group, event.currentTarget)}>
-            {занят ? 'Отмечаю…' : `Принял всё — ${remaining.length} ${plural(remaining.length, 'приём', 'приёма', 'приёмов')}`}
+          {remaining.length > 1 && open(group[0]) && <button className="btn" disabled={занят}
+            aria-label={`Принял всё на ${time} · ${remaining.map(row => row.medicine.name).join(', ')}`} onClick={event => void markDoses(remaining, false, event.currentTarget)}>
+            {занят ? 'Отмечаю…' : `Принял всё на ${time} · ${remaining.length} ${plural(remaining.length, 'приём', 'приёма', 'приёмов')}`}
           </button>}
       <ul className="doses">
         {group.map((row) => (
@@ -768,7 +761,6 @@ function PartCard({
             {presentation && <span className="dose__symbol" aria-hidden="true"><PillIcon /></span>}
 
             <span className="dose__body">
-              {featured && !sameTime && <span className="dose__inline-time">{row.time}</span>}
               <span className="dose__name">{row.medicine.name}</span>
               {row.medicine.dose && <span className="dose__amount">{row.medicine.dose}</span>}
               {row.medicine.autoDeduct && <span className="dose__extra">Запас списывается автоматически</span>}
@@ -801,7 +793,7 @@ function PartCard({
                       отметка хранит плановый час (по нему приём и опознаётся),
                       честнее не называть час вовсе. */}
                   ✓ принято
-                  <button ref={actionRef(row, 'undo')} className="dose__undo" onClick={event => void markDose(row, true, event.currentTarget)}>
+                  <button ref={actionRef(row, 'undo')} className="dose__undo" aria-disabled={занят} onClick={event => void markDoses([row], true, event.currentTarget)}>
                     убрать отметку
                   </button>
                 </span>
@@ -810,9 +802,8 @@ function PartCard({
                   автосписанием кнопки «Принял» нет вовсе, и остаток списывается
                   сам — «время прошло» на нём это тревога без повода и без
                   выхода, да ещё и набранная ярче отмеченных строк. */}
-              {row.medicine.autoDeduct && (row.medicine.meal === 'before' || row.medicine.meal === 'after') && row.medicine.mealMinutes && row.takenAt === null && startOfDay(day) === startOfDay(now) && <button className="btn btn--sm" onClick={() => void onMark(row.medicine.regimenId, row.planned)}>{row.medicine.meal === 'before' ? 'Принял — запустить таймер' : 'Принял'}</button>}
               {onMealTimer && startOfDay(day) === startOfDay(now) && row.medicine.mealMinutes && ((row.medicine.meal === 'before' && row.takenAt !== null) || (row.medicine.meal === 'after' && row.takenAt === null)) && (() => {
-                const timer = activeMealTimer(row)
+                const timer = activeTimer(row, mealTimers, now)
                 return timer ? <span className="dose__timer" role="group" aria-label={`Таймер ${row.medicine.name}`}>
                   <span className="dose__extra">{timer.kind === 'eat' ? 'Можно есть через' : 'Приём через'} {Math.max(0, Math.ceil((timer.dueAt - now) / 60_000))} мин</span>
                   {onCancelMealTimer && <button className="btn btn--sm" onClick={() => onCancelMealTimer(timer.id)}>Отменить таймер</button>}
@@ -820,32 +811,38 @@ function PartCard({
                   {row.medicine.meal === 'before' ? `Напомнить, когда можно есть · ${row.medicine.mealMinutes} мин` : `Закончил есть · напомнить через ${row.medicine.mealMinutes} мин`}
                 </button>
               })()}
-              {(row.medicine.meal === 'before' || row.medicine.meal === 'after') && !row.medicine.mealMinutes && <span className="dose__extra">Для таймера укажите интервал в курсе приёма.</span>}
+              {!compactHeading && (row.medicine.meal === 'before' || row.medicine.meal === 'after') && !row.medicine.mealMinutes && <span className="dose__extra">Для таймера укажите интервал в курсе приёма.</span>}
               {row.overdue && row.takenAt === null && !row.medicine.autoDeduct && !mealTimers.some(t => t.regimenId === row.medicine.regimenId && t.plannedAt === row.planned && t.kind === 'dose' && !t.cancelledAt && t.dueAt > now) && (
                 <span className="dose__late">● время прошло</span>
               )}
             </span>
 
-            {row.medicine.autoDeduct ? null : row.takenAt === null ? (
-              можно ? (
+            {needsMark(row) && (
+              open(row) ? (
                 <button
                   data-dose-action="mark"
                   ref={actionRef(row, 'mark')}
                   className="btn btn--primary"
-                  disabled={future || занят}
-                  onClick={event => void markDose(row, false, event.currentTarget)}
+                  aria-disabled={занят}
+                  onClick={event => void markDoses([row], false, event.currentTarget)}
                 >
-                  {presentation ? 'Отметить приём' : 'Принял'}
+                  {row.medicine.autoDeduct && row.medicine.meal === 'before' ? 'Принял — запустить таймер'
+                    : presentation ? 'Отметить приём' : 'Принял'}
                 </button>
+              ) : future ? (
+                <span className="dose__auto">По плану на {row.time}</span>
               ) : (
-                <span className="dose__auto">Позже · с {row.time}</span>
+                <button className="btn" ref={actionRef(row, 'mark')} aria-haspopup="dialog"
+                  data-dose-action="early" aria-disabled={занят}
+                  aria-label={`Отметить заранее · ${row.medicine.name} · ${row.time}`}
+                  onClick={() => { if (!writing.current) ask(actionKey(row)) }}>Отметить заранее</button>
               )
-            ) : null}
+            )}
           </li>
         ))}
       </ul>
         </section>
-      })}
+      }))}
 
       {future && (
         <p className="muted" style={{ margin: 'var(--space-3) 0 0' }}>
@@ -853,36 +850,26 @@ function PartCard({
         </p>
       )}
 
-      {!future && !можно && неотмеченных.length > 0 && (
-        спросить ? (
-          <div className="card card--inset" style={{ marginTop: 'var(--space-3)' }}>
-            <b>Приём «{DAY_PART_TITLE[part]}» ещё не наступил.</b>
-            <div className="muted" style={{ marginTop: 4 }}>
-              Отметить сейчас? Подтвердите, только если уже приняли препарат.
-            </div>
-            <div className="row" style={{ marginTop: 'var(--space-3)' }}>
-              <button className="btn" onClick={() => setСпросить(false)}>
-                Отмена
-              </button>
-              <button
-                className="btn btn--primary"
-                onClick={() => {
-                  setДосрочно(true)
-                  setСпросить(false)
-                }}
-              >
-                Да, отметить
-              </button>
-            </div>
+      {confirming && <dialog className="sheet" ref={sheet} aria-label="Ранняя отметка"
+        onClose={() => ask(null)}>
+        <div className="sheet__body">
+          <h2 className="sheet__ask">Приём на {confirming.time} уже состоялся?</h2>
+          <div className="sheet__note">
+            {owner && <div>{owner} · сегодня</div>}
+            <b>{confirming.medicine.name} {confirming.medicine.dose}</b>
+            <div>{doseExtra(confirming.medicine, day)}</div>
           </div>
-        ) : (
-          <div style={{ marginTop: 'var(--space-3)' }}>
-            <button className="btn btn--sm" onClick={() => setСпросить(true)}>
-              Отметить заранее
-            </button>
+          <div className="row row--stack">
+            <button type="button" className="btn" onClick={() => sheet.current?.close()}>Отмена</button>
+            <button type="button" className="btn btn--primary" disabled={занят} onClick={() => {
+              if (!sheet.current?.open || writing.current) return
+              sheet.current.close()
+              ask(null)
+              void markDoses([confirming], false, actionButtons.current.get(actionKey(confirming))?.mark)
+            }}>Записать приём на {confirming.time}</button>
           </div>
-        )
-      )}
+        </div>
+      </dialog>}
       </>}
     </div>
   )

@@ -7,6 +7,15 @@
  */
 
 export { parseRecord } from '../src/ble/hem6232t'
+export { parseJugglucoStream } from '../src/cgm/juggluco'
+export { selectCgmSlots, summarizeCgm, CGM_METRICS_VERSION } from '../src/cgm/metrics'
+export { cgmCsv, cgmDayInput, cgmTrace, cgmWindow } from '../src/cgm/report'
+export { summarizeDailyProfile } from '../src/cgm/daily-profile'
+export { applyCgmSourceEvent, cgmSourceStatus, startCgmSource } from '../src/cgm/source-state'
+export { startCgmMonitor, stepCgmMonitor } from '../src/cgm/source-monitor'
+export { startCgmThreshold, stepCgmThreshold } from '../src/cgm/threshold-policy'
+export { compareCgmSource } from '../src/cgm/compare-source'
+export { createCgmDemo, stepCgmDemo } from '../src/cgm/demo'
 export { INTERFACE_STYLES, normalizeInterfaceStyle, isConceptStyle } from '../src/logic/appearance'
 
 export {
@@ -400,7 +409,7 @@ export { emptyMergeLog, accumulateMergeLog } from '../src/logic/merge'
 export { timesOf, allTimesOf, plannedAt, needForDays, courseEndDay } from '../src/logic/medicines'
 export { stockUnitOf, doseUnitOf } from '../src/logic/units'
 export { newMedicineUnits } from '../src/logic/packaging'
-export { createMealTimer, timerReminder, stockEntries, stockReminders, doseEntries } from '../src/logic/mealTimers'
+export { createMealTimer, reconcileMealTimers, timerReminder, stockEntries, stockReminders, doseEntries } from '../src/logic/mealTimers'
 export { reminderPeopleOf } from '../src/logic/reminderAudience'
 
 export { createGlucoseTimer, glucoseTimerReminder, glucoseTimerEntry } from '../src/logic/glucoseTimers'

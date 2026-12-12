@@ -17,10 +17,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Person, Settings } from '../types'
-import { parseImportFile, peerIsOutdated, toJson } from '../logic/io'
+import { parseImportFile, peerIsOutdated, toJson, type ImportResult } from '../logic/io'
 import { isEncrypted } from '../logic/crypto'
 import { familyUnset } from '../logic/people'
-import { accumulateMergeLog, emptyMergeLog, mergeChangedAnything, mergeDiary, type MergeLog } from '../logic/merge'
+import { accumulateMergeLog, emptyMergeLog, FamilyRosterError, mergeChangedAnything, mergeDiary, type Incoming, type MergeLog } from '../logic/merge'
 import { platform, type BackupSource } from '../platform/ports'
 import { diskFileName, legacyFile, ownFile, parseToken, type DiskFile } from '../logic/yandex'
 import {
@@ -43,6 +43,7 @@ export interface FamilySyncStatus {
   lastLog: MergeLog | null
   /** Файлы, которые не прочитались: удалены, переименованы, отозван доступ. */
   unreadable: string[]
+  rosterError: string | null
   /** Когда в чужом файле сделана самая свежая запись. Ключ — id источника. */
   freshness: Record<string, number | null>
   /**
@@ -113,6 +114,7 @@ export function useFamilySync({
   const [lastAt, setLastAt] = useState<number | null>(null)
   const [lastLog, setLastLog] = useState<MergeLog | null>(null)
   const [unreadable, setUnreadable] = useState<string[]>([])
+  const [rosterError, setRosterError] = useState<string | null>(null)
   const [freshness, setFreshness] = useState<Record<string, number | null>>({})
   const [outdated, setOutdated] = useState<Record<string, boolean>>({})
   const cloudPort = platform().cloud
@@ -171,12 +173,16 @@ export function useFamilySync({
     const плохие: string[] = []
     const свежесть: Record<string, number | null> = {}
     const устарели: Record<string, boolean> = {}
+    let источникДляСлияния: string | null = null
     try {
       const список = supported ? await ждать(port.sources()) : []
       if (!тоЖеПодключение()) return
       setSources(список)
       const облако = ключ !== null
-      if (список.length === 0 && !облако) return
+      if (список.length === 0 && !облако) {
+        setRosterError(null)
+        return
+      }
       const [measurements, medicines, regimens, labs, tombstones] = await Promise.all([
         getAllMeasurements(),
         getAllMedicines(),
@@ -186,6 +192,23 @@ export function useFamilySync({
       ])
       let своё = { measurements, medicines, regimens, labs, tombstones, people: latest.current.settings.people }
       const итог: MergeLog = emptyMergeLog()
+      const источники: Incoming[] = []
+      const слить = (name: string, imported: ImportResult) => {
+        источникДляСлияния = name
+        const источник: Incoming = {
+          measurements: imported.measurements,
+          medicines: imported.medicines,
+          regimens: imported.regimens,
+          labs: imported.labs,
+          tombstones: imported.tombstones,
+          people: imported.settings?.people,
+        }
+        const { log, ...diary } = mergeDiary(своё, источник, latest.current.settings.mergedPeople)
+        источники.push(источник)
+        своё = diary
+        accumulateMergeLog(итог, log)
+        источникДляСлияния = null
+      }
 
       for (const источник of список) {
         const текст = await ждать(port.readSource(источник.id))
@@ -207,23 +230,7 @@ export function useFamilySync({
           плохие.push(`${источник.name} (не читается)`)
           continue
         }
-        const слито = mergeDiary(своё, {
-          measurements: разобрано.measurements,
-          medicines: разобрано.medicines,
-          regimens: разобрано.regimens,
-          labs: разобрано.labs,
-          tombstones: разобрано.tombstones,
-          people: разобрано.settings?.people,
-        }, latest.current.settings.mergedPeople)
-        своё = {
-          measurements: слито.measurements,
-          medicines: слито.medicines,
-          regimens: слито.regimens,
-          labs: слито.labs,
-          tombstones: слито.tombstones,
-          people: слито.people,
-        }
-        accumulateMergeLog(итог, слито.log)
+        слить(источник.name, разобрано)
         // Свежесть — по самой поздней записи в файле. Отличает «облако не
         // донесло» от «человек ничего не вносил»: снаружи это одно и то же.
         const времена = [
@@ -270,28 +277,13 @@ export function useFamilySync({
                 плохие.push(`${файл.name} (не разбирается)`)
                 continue
               }
-              const слито = mergeDiary(своё, {
-                measurements: разобрано.measurements,
-                medicines: разобрано.medicines,
-                regimens: разобрано.regimens,
-                labs: разобрано.labs,
-                tombstones: разобрано.tombstones,
-                people: разобрано.settings?.people,
-              }, latest.current.settings.mergedPeople)
-              своё = {
-                measurements: слито.measurements,
-                medicines: слито.medicines,
-                regimens: слито.regimens,
-                labs: слито.labs,
-                tombstones: слито.tombstones,
-                people: слито.people,
-              }
-              accumulateMergeLog(итог, слито.log)
+              слить(файл.name, разобрано)
               свежесть[файл.name] = файл.modified
               устарели[файл.name] = peerIsOutdated(разобрано.peer)
             }
           }
         } catch (error) {
+          if (error instanceof FamilyRosterError) throw error
           if (!тоЖеПодключение()) return
           // Сеть, просроченный ключ, лимит Диска — обмен через файлы при этом
           // работает дальше, и валить его из-за облака нельзя.
@@ -302,12 +294,13 @@ export function useFamilySync({
       if (!тоЖеПодключение()) return
       if (mergeChangedAnything(итог)) {
         try {
-          const финал = await platform().storage.mergeFamily(своё, latest.current.settings, тоЖеПодключение)
+          const финал = await platform().storage.mergeFamily(источники, latest.current.settings, тоЖеПодключение)
           if (!финал) return
           Object.assign(итог, финал.log)
           // Even if the connection changed after commit, refresh committed data.
           await latest.current.onChanged(финал.people)
         } catch (error) {
+          if (error instanceof FamilyRosterError) throw error
           плохие.push(`запись не удалась: ${error instanceof Error ? error.message : String(error)}`)
           // Never upload an incoming snapshot whose transaction failed.
           if (тоЖеПодключение()) setUnreadable(плохие)
@@ -377,13 +370,21 @@ export function useFamilySync({
       }
 
       if (!тоЖеПодключение()) return
+      setRosterError(null)
       setLastLog(итог)
       setLastAt(Date.now())
       setUnreadable(плохие)
       setFreshness(свежесть)
       setOutdated(устарели)
     } catch (error) {
-      if (тоЖеПодключение()) setUnreadable([...плохие, `обмен не удался: ${error instanceof Error ? error.message : String(error)}`])
+      if (!тоЖеПодключение()) return
+      if (error instanceof FamilyRosterError) {
+        const источник = источникДляСлияния ? ` Файл «${источникДляСлияния}».` : ''
+        setRosterError(`Обмен остановлен.${источник} ${error.message}`)
+        setUnreadable(плохие)
+      } else {
+        setUnreadable([...плохие, `обмен не удался: ${error instanceof Error ? error.message : String(error)}`])
+      }
     } finally {
       if (отменитьОжидание.current === отменить) отменитьОжидание.current = null
       идёт.current = false
@@ -459,8 +460,9 @@ export function useFamilySync({
       await port.removeSource(id)
       setSources(await port.sources())
       setUnreadable([])
+      if (rosterError) await прочитать()
     },
-    [port],
+    [port, прочитать, rosterError],
   )
 
   const connect = useCallback(
@@ -472,6 +474,7 @@ export function useFamilySync({
       }
       const request = ++cloudConnection.current
       отменитьОжидание.current?.()
+      if (cloudPort.token() !== ключ) setRosterError(null)
       cloudPort.setToken(ключ)
       setCloudError(null)
       try {
@@ -506,6 +509,7 @@ export function useFamilySync({
     setCloudFiles([])
     setLegacy([])
     setCloudError(null)
+    setRosterError(null)
   }, [cloudPort])
 
   return {
@@ -515,6 +519,7 @@ export function useFamilySync({
     lastAt,
     lastLog,
     unreadable,
+    rosterError,
     freshness,
     outdated,
     cloud: {

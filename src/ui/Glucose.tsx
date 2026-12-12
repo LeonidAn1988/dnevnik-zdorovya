@@ -1,3 +1,6 @@
+import { wheelSubmitError } from './WheelField'
+import type { Measurement } from '../types'
+import { ReadingReceipt } from './ReadingReceipt'
 import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import { useDraftState } from './useDraftState'
 import { десятичное } from '../logic/plural'
@@ -26,6 +29,9 @@ export function GlucoseEntry({
   user,
   targets,
   onAdd,
+  owner,
+  readings,
+  onCorrect,
   draftKey = 'local',
   initialContext,
 }: {
@@ -33,6 +39,9 @@ export function GlucoseEntry({
   user: number | null
   targets: GlucoseTargets
   onAdd: (reading: GlucoseReading) => Promise<void>
+  owner?: string
+  readings?: GlucoseReading[]
+  onCorrect?: (reading: Measurement, expected: Measurement) => Promise<void>
   draftKey?: string
   initialContext?: GlucoseContext
 }) {
@@ -40,16 +49,22 @@ export function GlucoseEntry({
   const [value, setValue] = useDraftState(`glucose:${draftKey}:value`, '')
   // The clock cannot tell whether someone has eaten. Only an explicit choice
   // (or a meal timer) supplies the context used by the averages and targets.
-  const [context, setContext] = useDraftState<GlucoseContext | null>(`glucose:${draftKey}:context`, initialContext ?? null)
+  const [choice, setContext] = useDraftState<GlucoseContext | null>(`glucose:${draftKey}:context`, null)
+  // Opening a timer is a suggestion for this visit only. Only a deliberate
+  // choice belongs in the persistent, per-person draft.
+  const [hint, setHint] = useState(!value.trim() ? initialContext : undefined)
+  const context = choice ?? hint ?? null
   const [when, setWhen] = useDraftState(`glucose:${draftKey}:when`, () => toLocalInput(new Date()))
   const [editingWhen, setEditingWhen] = useDraftState(`glucose:${draftKey}:editingWhen`, false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useDraftState(`glucose:${draftKey}:busy`, false)
-  const [saved, setSaved] = useDraftState<GlucoseReading | null>(`glucose:${draftKey}:saved`, null)
+  const [submitted, setSaved] = useState<GlucoseReading | null>(null)
+  const saved = submitted && readings ? readings.find(item => item.id === submitted.id) : submitted
   const valueRef = useRef<{ focus(): void }>(null)
   const contextRef = useRef<HTMLFieldSetElement>(null)
-  useEffect(() => { if (initialContext && !value.trim()) setContext(initialContext) }, [initialContext])
+  useEffect(() => { setHint(!value.trim() ? initialContext : undefined) }, [initialContext])
   const enterValue = (next: React.SetStateAction<string>) => {
+    if (submitted) setSaved(null)
     if (!value.trim() && !editingWhen) setWhen(toLocalInput(new Date()))
     setValue(next)
   }
@@ -61,10 +76,12 @@ export function GlucoseEntry({
   const preview = complete && context ? classifyGlucose(mmol, context, targets) : null
   const warning = complete ? glucoseAlertFor(mmol, targets) : null
 
-  async function submit(event: React.FormEvent) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     // Второе нажатие, пока первое ещё пишется, заводило два одинаковых замера.
     if (busy) return
+    const pending = wheelSubmitError(event.currentTarget)
+    if (pending) return setError(pending)
     if (!complete) {
       valueRef.current?.focus()
       return setError('Введите значение в ммоль/л — обычно это число от 2 до 25')
@@ -99,18 +116,27 @@ export function GlucoseEntry({
     setSaved(reading)
     setValue('')
     setWhen(toLocalInput(new Date()))
+    setHint(undefined)
     setContext(null)
     setEditingWhen(false)
-    valueRef.current?.focus()
   }
 
   const ceiling = context ? glucoseCeiling(context, targets) : null
 
-  return (
-    <form className="card" onSubmit={submit}>
+  return <>
+    {saved && <ReadingReceipt key={saved.id} owner={owner} reading={saved} onCorrect={onCorrect}
+      tone={classifyGlucose(saved.mmol, saved.context, targets).level === 'normal' ? 'good' : 'info'}>
+      <b>Записано: {десятичное(saved.mmol)} ммоль/л</b>
+      <div>{GLUCOSE_CONTEXT_LABELS[saved.context]} —{' '}
+        {classifyGlucose(saved.mmol, saved.context, targets).label.toLowerCase()} при вашей цели ниже{' '}
+        {десятичное(glucoseCeiling(saved.context, targets))}
+      </div>
+      <div className="muted">{GLUCOSE_SCALE_NOTE}</div>
+    </ReadingReceipt>}
+    <form className="card" data-measure-entry="glucose" onSubmit={submit}>
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="card__head">
-          <h2>Записать сахар</h2>
+          <h2 tabIndex={-1}>Записать сахар</h2>
           {preview && (
             <span className="badge badge--solid" style={{ ['--dot' as string]: preview.color }}>
               <span className="badge__dot" />
@@ -131,6 +157,7 @@ export function GlucoseEntry({
             start={5.5}
             step={0.1}
             decimals={1}
+            axis="x"
             ariaSuffix="ммоль на литр"
             inputRef={valueRef}
             required
@@ -155,7 +182,7 @@ export function GlucoseEntry({
               type="button"
               className="chip"
               aria-pressed={context === item}
-              onClick={() => setContext(item)}
+              onClick={() => { setContext(item); setSaved(null); setError(null) }}
             >
               {GLUCOSE_CONTEXT_SHORT[item]}
             </button>
@@ -180,28 +207,6 @@ export function GlucoseEntry({
         </button>
       </div>
 
-      {/* Сразу после сохранения человек должен получить пользу, а не пустой экран.
-          У конкурентов на этом месте показывают рекламу. */}
-      <Reveal open={saved !== null}>
-        <div style={{ paddingTop: 'var(--space-3)' }} role="status">
-          {saved && (
-            <Banner tone={classifyGlucose(saved.mmol, saved.context, targets).level === 'normal' ? 'good' : 'info'}>
-              <b>
-                Записано: {десятичное(saved.mmol)} ммоль/л
-              </b>
-              <div style={{ marginTop: 4 }}>
-                {GLUCOSE_CONTEXT_LABELS[saved.context].toLowerCase()} —{' '}
-                {classifyGlucose(saved.mmol, saved.context, targets).label.toLowerCase()} при вашей цели ниже{' '}
-                {десятичное(glucoseCeiling(saved.context, targets))}
-              </div>
-              <div className="muted" style={{ marginTop: 4 }}>
-                {GLUCOSE_SCALE_NOTE}
-              </div>
-            </Banner>
-          )}
-        </div>
-      </Reveal>
-
       <Reveal open={warning !== null}>
         <div style={{ paddingTop: 'var(--space-3)' }} role="status">
           {warning && (
@@ -216,7 +221,7 @@ export function GlucoseEntry({
       </Reveal>
       </fieldset>
     </form>
-  )
+  </>
 }
 
 // ── список ─────────────────────────────────────────────────────────────────
@@ -235,8 +240,8 @@ export function GlucoseList({
 }: {
   readings: GlucoseReading[]
   targets: GlucoseTargets
-  onDelete?: (id: string) => void
-  onUpdate?: (reading: GlucoseReading) => Promise<void>
+  onDelete?: (original: GlucoseReading) => Promise<void>
+  onUpdate?: (reading: GlucoseReading, expected: GlucoseReading) => Promise<void>
 }) {
   const [editingId, setEditingId] = useState<string | null>(null)
 
@@ -306,10 +311,13 @@ export function GlucoseList({
                   <td colSpan={columns}>
                     <GlucoseEditor
                       reading={reading}
-                      onDelete={onDelete ? () => { setEditingId(null); onDelete(reading.id) } : undefined}
+                      onDelete={onDelete ? async original => {
+                        await onDelete(original)
+                        setEditingId(id => id === original.id ? null : id)
+                      } : undefined}
                       onCancel={() => setEditingId(null)}
-                      onSave={async (next) => {
-                        await onUpdate(next)
+                      onSave={async (next, original) => {
+                        await onUpdate(next, original)
                         setEditingId(null)
                       }}
                     />

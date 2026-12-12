@@ -50,7 +50,7 @@ function Fixture({ kind }: { kind: string }) {
     : scenario === 'focus-deferred' || scenario === 'focus-failed'
       ? [make('Утренний препарат', scenario, '08:00', { taken: markTaken })]
     : scenario === 'focus-bulk-failed'
-      ? [make('Первый препарат', 'bulk-one', '08:00', { taken: markTaken }), make('Второй препарат', 'bulk-two', '08:30', { taken: markTaken })]
+      ? [make('Первый препарат', 'bulk-one', '08:00', { taken: markTaken }), make('Второй препарат', 'bulk-two', '08:00', { taken: markTaken })]
     : scenario === 'future'
     ? [make('Вечерний препарат', 'evening', '20:00'), make('Поздний препарат', 'late', '21:00')]
     : scenario === 'available'

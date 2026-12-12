@@ -65,8 +65,8 @@ export function getAllMeasurements(): Promise<Measurement[]> {
   return platform().storage.allMeasurements()
 }
 
-export function putMeasurements(items: Measurement[], stamp = true, requireWrite = false): Promise<void> {
-  return platform().storage.putMeasurements(items, stamp, requireWrite)
+export function putMeasurements(items: Measurement[], stamp = true, requireWrite = false, expected?: Measurement): Promise<void> {
+  return platform().storage.putMeasurements(items, stamp, requireWrite, expected)
 }
 
 /**
@@ -77,15 +77,12 @@ export function putMeasurements(items: Measurement[], stamp = true, requireWrite
  * времени, и переписать её сегодняшним числом значит сделать старую копию
  * свежее местных правок.
  */
-export async function addNewMeasurements(items: Measurement[], stamp = true): Promise<Measurement[]> {
-  const existing = new Set((await getAllMeasurements()).map((m) => m.id))
-  const fresh = items.filter((m) => !existing.has(m.id))
-  await putMeasurements(fresh, stamp)
-  return fresh
+export function addNewMeasurements(items: Measurement[], stamp = true): Promise<Measurement[]> {
+  return platform().storage.addNewMeasurements(items, stamp)
 }
 
-export function deleteMeasurement(id: string): Promise<void> {
-  return platform().storage.deleteMeasurement(id)
+export function deleteMeasurement(id: string, expected?: Measurement, owner?: string): Promise<void> {
+  return platform().storage.deleteMeasurement(id, expected, owner)
 }
 
 export function clearMeasurements(): Promise<void> {
@@ -148,6 +145,10 @@ export async function loadSettings(): Promise<Settings> {
 
 export function saveSettings(settings: Settings): Promise<void> {
   return platform().storage.saveSettings(settings)
+}
+
+export function deletePerson(person: string, fallback: Settings): Promise<Settings> {
+  return platform().storage.deletePerson(person, fallback)
 }
 
 // ── аптечка ────────────────────────────────────────────────────────────────
@@ -268,6 +269,6 @@ export const backupTarget = {
   forget: () => platform().backup.forget(),
 }
 
-export function mergePeopleData(data: { settings: Settings; measurements: Measurement[]; regimens: Regimen[]; labs: LabTest[]; removed: string[] }): Promise<void> {
-  return platform().storage.mergePeopleData({ ...data, regimens: data.regimens.map(item => !item.legacySchedule && item.scheduleUpdatedAt === undefined ? { ...item, scheduleUpdatedAt: item.updatedAt ?? 0 } : item) })
+export function mergePeopleData(change: { loser: string; winner: string; dropMeasurements?: boolean }, fallback: Settings): Promise<Settings> {
+  return platform().storage.mergePeopleData(change, fallback)
 }

@@ -10,10 +10,10 @@ import{useFamilySync}from'./src/ui/useFamilySync';
 window.db=db;window.merge=mergeDiary;window.events=[];
 let hold=false;let token=null;
 const storage={...webPlatform.storage,mergeFamily:async (...args)=>{if(hold){hold=false;window.pending=true;await new Promise(resolve=>window.release=resolve)}return webPlatform.storage.mergeFamily(...args)}};
-const peer=JSON.stringify({format:'omron-bp/v7',measurements:[],medicines:[],regimens:[],labs:[{id:'peer-lab',name:'Peer synthetic lab',owner:'p1',results:[],updatedAt:2}],tombstones:[],settings:{people:[{id:'p1',name:'Synthetic'}]}});
+const peer=JSON.stringify({format:'omron-bp/v7',measurements:[],medicines:[],regimens:[],labs:[{id:'peer-lab',name:'Peer synthetic lab',owner:'sync-local',results:[],updatedAt:2}],tombstones:[],settings:{people:[{id:'sync-local',name:'Synthetic'}]}});
 const cloud={token:()=>token,setToken:value=>{token=value||null},canDownload:()=>true,list:async()=>[{name:'дневник-peer-abc123.json',modified:2,size:500}],download:async()=>peer,upload:async(name,content)=>window.upload=JSON.parse(content),remove:async()=>{}};
 installPlatform({...webPlatform,storage,cloud,backup:{...webPlatform.backup,canReadSources:()=>false}});
-const initial={...db.DEFAULT_SETTINGS,people:[{id:'p1',name:'Synthetic'}],activePerson:'p1',onboarded:true};
+const initial={...db.DEFAULT_SETTINGS,people:[{id:'sync-local',name:'Synthetic'}],activePerson:'sync-local',onboarded:true};
 function Harness(){const[settings,setSettings]=useState(initial);const family=useFamilySync({ready:true,settings,onSettings:setSettings,onChanged:async p=>{window.events.push('changed');if(p)setSettings(s=>({...s,people:p}))}});window.sync=()=>{hold=true;return family.cloud.connect('A'.repeat(24))};window.busy=family.busy;return <output>{String(family.busy)}</output>}
 void db.saveSettings(initial).then(()=>createRoot(document.getElementById('root')).render(<Harness/>));`
 const bundle=(await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,format:'iife',jsx:'automatic',logLevel:'error'})).outputFiles[0].text

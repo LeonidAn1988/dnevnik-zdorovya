@@ -8,9 +8,9 @@ import React from 'react';import{createRoot}from'react-dom/client';import App fr
 import{installPlatform}from'./src/platform/ports';import{webPlatform}from'./src/platform/web';
 import{DEFAULT_SETTINGS,saveSettings,loadSettings}from'./src/db/store';
 window.failMerge=true;window.mergeCalls=0;
-installPlatform({...webPlatform,storage:{...webPlatform.storage,mergePeopleData:async data=>{
+installPlatform({...webPlatform,storage:{...webPlatform.storage,mergePeopleData:async (...args)=>{
  window.mergeCalls++;if(window.failMerge){await new Promise((resolve,reject)=>{window.rejectMerge=()=>reject(Error('Synthetic storage failure'));window.mergePending=true})}
- return webPlatform.storage.mergePeopleData(data)
+ return webPlatform.storage.mergePeopleData(...args)
 }}});
 window.readSettings=loadSettings;
 void saveSettings({...DEFAULT_SETTINGS,onboarded:true,guideOffered:true,interfaceStyle:'rhythm',people:[{id:'local',name:'Я'},{id:'winner',name:'Мама'}],activePerson:'local'}).then(()=>createRoot(document.getElementById('root')).render(<App/>));`

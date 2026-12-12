@@ -14,7 +14,7 @@
  * измерение закрывает тот слот, в чьё окно попало.
  */
 
-import { readingOwnerId } from './people'
+import { distinctName, readingOwnerId } from './people'
 import type { Measurement, MeasurePlan, Person, Settings } from '../types'
 import { isGlucose } from '../types'
 import { addDays, daysBetween, momentOf, startOfDay } from './days'
@@ -246,7 +246,7 @@ export function measureSubjects(
     if (!plan || planTimes(plan).length === 0) return []
     if (plan.days !== null && !planActiveOn(plan, день)) return []
     const свои = давление.filter((m) => readingOwnerId(settings.people, m) === person.id).map((m) => m.ts)
-    return [{ person: person.id, index, name: person.name?.trim() || null, plan, readings: свои }]
+    return [{ person: person.id, index, name: distinctName(settings.people, person), plan, readings: свои }]
   })
 }
 

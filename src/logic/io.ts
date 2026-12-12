@@ -3,10 +3,11 @@ import type { GlucoseContext, LabTest, Measurement, Medicine, QuantityUnit, Pers
 import type { LegacyMedicine } from './split'
 import { normalizeTimes } from './medicines'
 import { splitBoxes } from './split'
-import { familyUnset, MAX_PEOPLE } from './people'
+import { familyUnset, hasSharedStableProfile, MAX_PEOPLE, sameLegacyFamily } from './people'
 import { deviceMeasurementId } from '../db/store'
 import { normalizeRhythm } from './rhythm'
 import { platform } from '../platform/ports'
+import { csvCell } from './csv'
 
 // ── экспорт ────────────────────────────────────────────────────────────────
 
@@ -19,17 +20,12 @@ export function formatDateTime(ts: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-const csvCell = (value: unknown): string => {
-  const text = value === null || value === undefined ? '' : String(value)
-  return /[",;\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-}
-
 /**
  * Один файл на оба дневника: колонка `kind` разделяет давление и сахар.
  * Так резервная копия остаётся одна, и её нельзя потерять по половинке.
  */
 export function toCsv(items: Measurement[]): string {
-  const header = ['datetime', 'kind', 'sys', 'dia', 'bpm', 'ihb', 'mov', 'mmol', 'context', 'user', 'source', 'note']
+  const header = ['datetime', 'kind', 'sys', 'dia', 'bpm', 'ihb', 'mov', 'mmol', 'context', 'user', 'source', 'note', 'person']
   const rows = items.map((m) =>
     [
       formatDateTime(m.ts),
@@ -44,6 +40,7 @@ export function toCsv(items: Measurement[]): string {
       m.user,
       m.source,
       m.note ?? '',
+      m.person ?? '',
     ]
       .map(csvCell)
       .join(','),
@@ -163,6 +160,7 @@ const HEADER_ALIASES: Record<string, string[]> = {
   mmol: ['mmol', 'glucose', 'blood sugar', 'сахар', 'глюкоза', 'глюкоза (ммоль/л)', 'ммоль/л', 'сахар крови'],
   context: ['context', 'meal', 'момент', 'контекст', 'до/после еды', 'отметка'],
   user: ['user', 'пользователь'],
+  person: ['person', 'person_id', 'owner_id'],
   note: ['note', 'notes', 'comment', 'memo', 'msg', 'примечание', 'заметка', 'комментарий'],
 }
 
@@ -188,6 +186,21 @@ const CONTEXT_ALIASES: Record<string, GlucoseContext> = {
 function detectDelimiter(line: string): string {
   const counts = [',', ';', '\t'].map((d) => [d, line.split(d).length] as const)
   return counts.sort((a, b) => b[1] - a[1])[0][0]
+}
+
+/** A quoted note can include a newline before the profile ID column. */
+function csvRows(text: string): string[] {
+  const rows: string[] = []
+  let start = 0
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') quoted = !quoted
+    if (text[i] !== '\n' || quoted) continue
+    rows.push(text.slice(start, i).replace(/\r$/, ''))
+    start = i + 1
+  }
+  rows.push(text.slice(start))
+  return rows.filter(row => row.trim().length > 0)
 }
 
 function splitCsvLine(line: string, delimiter: string): string[] {
@@ -223,24 +236,47 @@ function mapHeaders(headers: string[]): Record<string, number> {
   return map
 }
 
-/** Разбирает дату из распространённых форматов: ISO, `ДД.ММ.ГГГГ`, `ДД/ММ/ГГГГ`, `ГГГГ-ММ-ДД`. */
+/** Дата ISO со смещением или локальная календарная дата из старых выгрузок. */
 export function parseDateTime(datePart: string, timePart = ''): number | null {
   const text = `${datePart} ${timePart}`.trim()
-  if (!text) return null
+  const ymd = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:(?:[Tt]|\s+|,\s*)(.+))?$/.exec(text)
+  const dmy = ymd ? null : /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:(?:[Tt]|\s+|,\s*)(.+))?$/.exec(text)
+  const dateParts = ymd ?? dmy
+  if (!dateParts) return null
 
-  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})[T ]?(\d{1,2})?:?(\d{2})?:?(\d{2})?/)
-  if (iso) {
-    return new Date(+iso[1], +iso[2] - 1, +iso[3], +(iso[4] ?? 0), +(iso[5] ?? 0), +(iso[6] ?? 0)).getTime()
+  const rawYear = Number(ymd ? dateParts[1] : dateParts[3])
+  const year = dmy && rawYear < 100 ? 2000 + rawYear : rawYear
+  const month = Number(dateParts[2]) - 1
+  const day = Number(ymd ? dateParts[3] : dateParts[1])
+  const time = dateParts[4]
+  const clock = time ? /^(\d{1,2})(?::?(\d{2})(?::?(\d{2})(?:\.(\d+))?)?)?([Zz]|([+-])(\d{2}):?(\d{2}))?$/.exec(time) : null
+  if (time && !clock) return null
+
+  const hours = Number(clock?.[1] ?? 0)
+  const minutes = Number(clock?.[2] ?? 0)
+  const seconds = Number(clock?.[3] ?? 0)
+  const milliseconds = Number((clock?.[4] ?? '').slice(0, 3).padEnd(3, '0'))
+  if (hours > 23 || minutes > 59 || seconds > 59) return null
+
+  const date = new Date(0)
+  date.setUTCFullYear(year, month, day)
+  date.setUTCHours(hours, minutes, seconds, milliseconds)
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month || date.getUTCDate() !== day) return null
+
+  if (clock?.[5]) {
+    const offsetHours = Number(clock[7] ?? 0)
+    const offsetMinutes = Number(clock[8] ?? 0)
+    if (offsetHours > 23 || offsetMinutes > 59) return null
+    const sign = clock[6] === '-' ? -1 : 1
+    return date.getTime() - sign * (offsetHours * 60 + offsetMinutes) * 60_000
   }
 
-  const dmy = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\D*(\d{1,2})?:?(\d{2})?:?(\d{2})?/)
-  if (dmy) {
-    const year = +dmy[3] < 100 ? 2000 + +dmy[3] : +dmy[3]
-    return new Date(year, +dmy[2] - 1, +dmy[1], +(dmy[4] ?? 0), +(dmy[5] ?? 0), +(dmy[6] ?? 0)).getTime()
-  }
-
-  const fallback = Date.parse(text)
-  return Number.isNaN(fallback) ? null : fallback
+  date.setFullYear(year, month, day)
+  date.setHours(hours, minutes, seconds, milliseconds)
+  // В пропущенный при переводе часов интервал Date подставляет другое время.
+  if (date.getFullYear() !== year || date.getMonth() !== month || date.getDate() !== day ||
+      date.getHours() !== hours || date.getMinutes() !== minutes) return null
+  return date.getTime()
 }
 
 const truthy = (value: string | undefined) =>
@@ -317,7 +353,15 @@ function parseFormat(raw: unknown): number | null {
 }
 
 export function parseCsv(text: string): ImportResult {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0)
+  // Keep sensor history out of the diary of individual measurements, even
+  // when a source file has been renamed or extra columns have been appended.
+  if (/^\uFEFF?Sensorid\tnr\tUnixTime\tYYYY-mm-ddTHH:MM:SS\tTZ\tMin\t/.test(text)) {
+    throw new Error('Для истории Juggluco выберите профиль, затем откройте «Сахар» → «Импорт CGM из Juggluco» и выберите исходный TSV.')
+  }
+  if (/^\uFEFF?measured_at_utc,source_offset_minutes,sensor_minute,cgm_glucose,/.test(text)) {
+    throw new Error('Это отчёт из архива датчика. Для восстановления нужен исходный TSV. Откройте «Сахар» → «Импорт CGM из Juggluco».')
+  }
+  const lines = csvRows(text)
   if (lines.length < 2) return { measurements: [], skipped: 0, medicines: [], regimens: [], labs: [], tombstones: [], settings: null }
 
   const delimiter = detectDelimiter(lines[0])
@@ -333,18 +377,33 @@ export function parseCsv(text: string): ImportResult {
   const measurements: Measurement[] = []
   let skipped = 0
 
-  for (const line of lines.slice(1)) {
-    const cells = splitCsvLine(line, delimiter)
+  // CSV has no original IDs. Two different rows can map to the same device second.
+  // Compare parsed fields (including owner and notes) before restore can discard either.
+  const seen = new Map<string, { reading: Measurement; record: number }>()
+  function append(record: number, reading: Measurement) {
+    const first = seen.get(reading.id)
+    if (!first) seen.set(reading.id, { reading, record })
+    else if (JSON.stringify(first.reading) !== JSON.stringify(reading)) {
+      throw new Error(`Импорт отменён. В CSV записи №${first.record} и №${record} (без заголовка) содержат разные данные для одного вида замера, номера пользователя и секунды. Сверьте записи или выберите полную копию JSON.`)
+    }
+    measurements.push(reading)
+  }
+
+  for (let i = 1; i < lines.length; i++) {
+    const cells = splitCsvLine(lines[i], delimiter)
     const ts =
       columns.datetime !== undefined
         ? parseDateTime(cells[columns.datetime])
         : parseDateTime(cells[columns.date ?? -1] ?? '', cells[columns.time ?? -1] ?? '')
-    if (!ts) {
+    if (ts === null) {
       skipped++
       continue
     }
 
-    const user = columns.user !== undefined ? Number(cells[columns.user]) || 1 : 1
+    const userCell = cells[columns.user ?? -1]
+    const userNumber = Number(userCell)
+    const user = userCell && Number.isFinite(userNumber) ? userNumber : 1
+    const person = cells[columns.person ?? -1]
     const source = 'import' as const
     const note = cells[columns.note ?? -1] || undefined
 
@@ -361,13 +420,14 @@ export function parseCsv(text: string): ImportResult {
         skipped++
         continue
       }
-      measurements.push({
+      append(i, {
         kind: 'glucose',
         id: deviceMeasurementId('glucose', user, ts),
         ts,
         mmol,
         context: parseContext(cells[columns.context ?? -1]),
         user,
+        ...(person ? { person } : {}),
         source,
         note,
       })
@@ -379,7 +439,7 @@ export function parseCsv(text: string): ImportResult {
       continue
     }
     const bpmRaw = columns.bpm !== undefined ? num(cells[columns.bpm]) : NaN
-    measurements.push({
+    append(i, {
       kind: 'bp',
       id: deviceMeasurementId('bp', user, ts),
       ts,
@@ -389,6 +449,7 @@ export function parseCsv(text: string): ImportResult {
       ihb: truthy(cells[columns.ihb ?? -1]),
       mov: truthy(cells[columns.mov ?? -1]),
       user,
+      ...(person ? { person } : {}),
       source,
       note,
     })
@@ -749,7 +810,7 @@ export function parseJson(text: string): ImportResult {
         const ts = parseDateTime(String(entry.date ?? ''), String(entry.time ?? ''))
         const sys = Number(entry.sys)
         const dia = Number(entry.dia)
-        if (!ts || !sys || !dia) {
+        if (ts === null || !sys || !dia) {
           skipped++
           continue
         }
@@ -788,51 +849,45 @@ export function parseImportFile(filename: string, text: string): ImportResult {
  *
  * - **устройства** — тема, размер, вкладки, копии, ключ прибора, напоминания:
  *   всегда свои, из файла не берутся;
- * - **семьи** — люди и кто выбран: берутся из файла, только если здесь семьи
- *   ещё нет (один человек с именем по умолчанию). Иначе восстановление чужого
- *   файла подменило бы людей, а препараты из него всё равно лягут первому;
+ * - **семьи** — дописываются люди с новыми идентификаторами. Начальный
+ *   профиль можно заменить, только когда вызывающий подтвердил пустой дневник;
  * - **человека и дневника** — цели, пороги, часы приёма, дневник сахара:
- *   берутся из файла, как и раньше.
+ *   берутся из копии той же семьи или при первом восстановлении.
  */
-export function mergeRestoredSettings(local: Settings, incoming: NonNullable<Snapshot['settings']>): Settings {
-  const своиЛюди = local.people
-  const изФайла = incoming.people ?? []
-  // Файл свой, если все здешние люди в нём есть (по идентификаторам). Тогда из
-  // него можно брать и людей, и всё личное: это та же семья, просто с другого
-  // дня. Одиночный дневник с именем по умолчанию — тоже «свой»: ему семью
-  // только предстоит завести.
-  const братьЛичное = takesPersonalFrom(local, incoming)
-
-  /*
-   * Объединённые люди не возвращаются из копии.
-   *
-   * Копия, снятая до объединения, считается «своей» — после слияния все
-   * здешние люди в ней есть по идентификаторам, — и вернула бы обоих дублей
-   * вместе с выбранным. Прогоняем список файла через карту: кто был объединён,
-   * оттуда выбрасывается, а его записи и так перецепит `mergeDiary`.
-   */
-  const карта = local.mergedPeople ?? {}
-  const изФайлаЖивые = изФайла.filter((p) => !(p.id in карта))
-  const выбранныйИзФайла = карта[incoming.activePerson] ?? incoming.activePerson
-
-  /*
-   * Больше `MAX_PEOPLE` из копии не берём.
-   *
-   * Номер уведомления несёт человека тремя разрядами, и девятый повторяет
-   * номер первого: одно напоминание молча переписывает другое, и человек
-   * просто перестаёт их получать. Кнопка «Добавить человека» этот потолок
-   * держит, а восстановление из файла — нет.
-   */
-  const семья = братьЛичное && изФайлаЖивые.length > 0
-    ? {
-        people: изФайлаЖивые.slice(0, MAX_PEOPLE),
-        // Выбранного берём только из списка: битая копия не должна оставить
-        // приложение с указателем на человека, которого нет.
-        activePerson: изФайлаЖивые.slice(0, MAX_PEOPLE).some((p) => p.id === выбранныйИзФайла)
-          ? выбранныйИзФайла
-          : изФайлаЖивые[0].id,
-      }
-    : { people: своиЛюди, activePerson: local.activePerson }
+export function mergeRestoredSettings(local: Settings, incoming: NonNullable<Snapshot['settings']>, emptyDiary = false): Settings {
+  const sourcePeople = incoming.people ?? []
+  if (!Array.isArray(sourcePeople) || sourcePeople.some(p => !p || !restoreId(p.id) || typeof p.name !== 'string') ||
+      new Set(sourcePeople.map(p => p.id)).size !== sourcePeople.length) {
+    throw new Error('В копии повреждён список людей. Выберите другую копию.')
+  }
+  const replaceInitial = emptyDiary && familyUnset(local.people) && sourcePeople.length > 0
+  const localPeople = replaceInitial ? [] : local.people
+  const peopleById = new Map(localPeople.map(p => [p.id, p]))
+  const legacyLocal = peopleById.get('p1')
+  const legacyIncoming = sourcePeople.find(p => p.id === 'p1')
+  const legacyCollision = legacyLocal && legacyIncoming && !sameLegacyFamily(legacyLocal, legacyIncoming, localPeople, sourcePeople)
+  const usesLegacyAlias = Object.hasOwn(local.mergedPeople ?? {}, 'p1') && (legacyIncoming || Object.hasOwn(incoming.mergedPeople ?? {}, 'p1'))
+  if (legacyCollision || (usesLegacyAlias && !hasSharedStableProfile(localPeople, sourcePeople))) {
+    throw new Error('Старый профиль p1 встречается на разных устройствах. Не удалось подтвердить, что копия принадлежит этому профилю.')
+  }
+  const redirects = restoredRedirects(local, incoming, peopleById)
+  for (const person of sourcePeople) {
+    if (peopleById.has(person.id) || redirects.has(person.id)) continue
+    // Новому профилю не открываем уже сохранённые замеры без явного владельца.
+    peopleById.set(person.id, localPeople.length ? { ...person, deviceUser: undefined } : person)
+  }
+  const people = [...peopleById.values()]
+  if (people.length > Math.max(MAX_PEOPLE, localPeople.length)) {
+    throw new Error(`В копии и дневнике больше ${MAX_PEOPLE} профилей. Восстановление отменено, записи не изменились.`)
+  }
+  for (const id of Object.keys(incoming.mergedPeople ?? {})) {
+    if (!peopleById.has(redirects.get(id)!)) throw new Error('В копии отсутствует профиль, к которому отнесены объединённые записи.')
+  }
+  const selected = redirects.get(incoming.activePerson) ?? incoming.activePerson
+  const activePerson = replaceInitial || localPeople.length === 0
+    ? (peopleById.has(selected) ? selected : people[0]?.id ?? local.activePerson)
+    : local.activePerson
+  const братьЛичное = takesPersonalFrom(local, incoming, emptyDiary)
 
   // Личное — цели, пороги, часы приёма, дневник сахара — тем же условием:
   // чужой файл не должен перекрашивать измерения жены по порогам отца.
@@ -853,31 +908,44 @@ export function mergeRestoredSettings(local: Settings, incoming: NonNullable<Sna
       }
     : {}
 
-  return { ...local, ...личное, ...семья }
+  return { ...local, ...личное, people, activePerson, ...(redirects.size ? { mergedPeople: Object.fromEntries(redirects) } : {}) }
 }
 
-/**
- * Берётся ли из копии личное — люди, цели, часы приёма. Да, если файл свой
- * (все здешние люди в нём есть по идентификаторам) или семья здесь ещё не
- * заведена: один человек с именем и идентификатором по умолчанию. Наружу —
- * чтобы сообщение после восстановления не обещало того, чего не было.
- */
-export function takesPersonalFrom(local: Pick<Settings, 'people'>, incoming: NonNullable<Snapshot['settings']>): boolean {
-  const своиЛюди = local.people
-  const изФайла = incoming.people ?? []
-  // Незаведённая семья — один человек с именем по умолчанию. Правило общее с
-  // вопросом «этот телефон чей?»: разойдись они, восстановление и вопрос стали
-  // бы спорить о том, свой ли это дневник.
-  const семьяЕщёНеЗаведена = familyUnset(своиЛюди)
-  // `p1` — наследие: до 0.7.2 первый человек на любой установке получал именно
-  // его, и такие копии уже лежат у людей на телефонах. Одного совпадения по
-  // нему мало: файл отца с его `p1` иначе сошёл бы за свой у переименованного
-  // одиночки. Поэтому для `p1` требуем ещё и то же имя. Новые установки
-  // получают уникальный идентификатор, и правило их не касается.
-  const тотЖе = (p: Person, q: Person) =>
-    p.id === q.id && (p.id !== 'p1' || (q.name ?? '').trim() === (p.name ?? '').trim())
-  const файлСвой = изФайла.length > 0 && своиЛюди.every((p) => изФайла.some((q) => тотЖе(p, q)))
-  return семьяЕщёНеЗаведена || файлСвой
+function restoreId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && !Object.hasOwn(Object.prototype, value)
+}
+
+function restoredRedirects(local: Settings, incoming: NonNullable<Snapshot['settings']>, people: Map<string, Person>): Map<string, string> {
+  const fromFile = incoming.mergedPeople ?? {}
+  if (typeof fromFile !== 'object' || Array.isArray(fromFile)) throw new Error('В копии повреждён список объединений.')
+  const edges = new Map(Object.entries(fromFile))
+  for (const [source, target] of edges) {
+    if (!restoreId(source) || !restoreId(target) || people.has(source)) {
+      throw new Error('Объединение профилей в копии не совпадает с текущим дневником.')
+    }
+  }
+  for (const [source, target] of Object.entries(local.mergedPeople ?? {})) edges.set(source, target)
+  const resolve = (id: string): string => {
+    const visited = new Set<string>()
+    while (edges.has(id)) {
+      if (visited.has(id)) throw new Error('В копии найден цикл объединения профилей.')
+      visited.add(id)
+      id = edges.get(id)!
+    }
+    return id
+  }
+  for (const [source, target] of Object.entries(fromFile)) {
+    if (resolve(source) !== resolve(target)) throw new Error('В копии и дневнике один профиль объединён с разными людьми.')
+  }
+  return new Map([...edges.keys()].map(source => [source, resolve(source)]))
+}
+
+/** Restore personal defaults only for the same people or a confirmed empty diary. */
+export function takesPersonalFrom(local: Pick<Settings, 'people'>, incoming: NonNullable<Snapshot['settings']>, emptyDiary = false): boolean {
+  const sourcePeople = incoming.people ?? []
+  if (emptyDiary && familyUnset(local.people)) return true
+  return sourcePeople.length > 0 && local.people.every(p => sourcePeople.some(q => q.id === p.id &&
+    (p.id !== 'p1' || sameLegacyFamily(p, q, local.people, sourcePeople))))
 }
 
 /** Поля курса, которые прежние версии теряли при восстановлении из копии. */

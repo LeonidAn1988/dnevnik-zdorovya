@@ -204,7 +204,7 @@ export function FamilyScreen({
           <>
             <div className="muted">
               {family.cloud.canRead
-                ? 'Подключён. Дневники семьи читаются и отправляются сами.'
+                ? (family.rosterError ? 'Диск подключён. Обмен приостановлен.' : 'Подключён. Дневники семьи читаются и отправляются сами.')
                 : 'Ключ подключён для отправки. Ниже — файлы на Диске.'}
             </div>
             {/* Сказать это надо там, где подключают, а не только в настройках
@@ -284,6 +284,20 @@ export function FamilyScreen({
         {family.cloud.error && (
           <div style={{ marginTop: 'var(--space-3)' }}>
             <Banner tone="warning">{family.cloud.error}</Banner>
+          </div>
+        )}
+        {family.rosterError && (
+          <div role="alert" style={{ marginTop: 'var(--space-3)' }}>
+            <Banner tone="warning">{family.rosterError}</Banner>
+            <details style={{ marginTop: 'var(--space-3)' }}>
+              <summary>Как подключить новый телефон, если в семье восемь профилей</summary>
+              <ol className="steps" style={{ marginTop: 'var(--space-2)' }}>
+                <li>На телефоне семьи выберите профиль владельца нового телефона. Если он называется «Я», сначала задайте ему имя.</li>
+                <li>Сохраните полную копию через «Настройки → Копии и восстановление» и перенесите её на новый телефон.</li>
+                <li>Восстановите файл на новой установке без записей. Убедитесь, что выбран ваш профиль, и снова запустите обмен.</li>
+              </ol>
+              <button type="button" className="btn" onClick={onOpenBackup}>Открыть восстановление</button>
+            </details>
           </div>
         )}
 
@@ -380,7 +394,7 @@ export function FamilyScreen({
               )}
             </div>
 
-            {family.sources.length > 0 && (
+            {family.sources.length > 0 && !family.rosterError && (
               <div className="muted" style={{ marginTop: 'var(--space-4)' }}>
                 Последний раз{' '}
                 {family.lastAt === null ? 'ещё не читали' : describeBackupAge(family.lastAt, Date.now())} —{' '}

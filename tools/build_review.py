@@ -2,10 +2,12 @@
 """Build review and remediation deliveries from their sources into the results hub."""
 
 import argparse
+import base64
 import hashlib
 import json
 import re
 import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -104,13 +106,56 @@ def build_dark_bundle(content: str, folder: Path, version: str, date: str) -> tu
     return content, archived
 
 
+def build_linx_demo(output: Path) -> None:
+    """Bundle the same demo component as the diary, without the app or its adapters."""
+    code = subprocess.run([
+        str(ROOT / "node_modules/.bin/esbuild"), "tools/linx-example.tsx",
+        "--bundle", "--format=iife", "--jsx=automatic", '--define:process.env.NODE_ENV="production"',
+        "--minify", "--log-level=error",
+    ], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
+    styles = "\n".join((ROOT / "src" / name).read_text(encoding="utf-8") for name in [
+        "app.css", "modern.css", "styles/appearance-colors.css", "styles/appearance.css", "styles/cgm-demo.css",
+    ])
+    fonts = ROOT / "public" / "fonts"
+    # This preview only uses Diary Sans. Keep its original font and licence.
+    styles = re.sub(r"^@font-face (?!.*Roboto\.ttf).*$", "", styles, flags=re.MULTILINE)
+    roboto = base64.b64encode((fonts / "Roboto.ttf").read_bytes()).decode("ascii")
+    styles = styles.replace("/fonts/Roboto.ttf", "data:font/ttf;base64," + roboto)
+    if re.search(r"@import\b|url\((?!['\"]?data:)|</style", styles, re.IGNORECASE):
+        raise ValueError("Offline preview CSS must be self-contained")
+    license_text = (fonts / "Roboto-OFL.txt").read_text(encoding="utf-8")
+    code = re.sub(r"</script", r"<\\/script", code, flags=re.IGNORECASE)
+    digest = base64.b64encode(hashlib.sha256(code.encode()).digest()).decode()
+    html = f"""<!doctype html>
+<html lang="ru" data-interface="journal">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LinX 1.7.1 · Тестовые данные · Дневник здоровья</title>
+<link rel="icon" href="data:,">
+<style>{styles}
+#example {{ display: grid; min-height: 100dvh; padding: 0; margin: auto; }}
+.linx-example {{ outline: 1px solid var(--border); }}
+</style>
+</head>
+<body>
+<main id="example" class="app--concept"></main>
+<noscript>Для интерактивного примера включите JavaScript в браузере.</noscript>
+<script type="text/plain" id="font-license">{license_text}</script>
+<script>{code}</script>
+</body></html>
+"""
+    output.write_text(html, encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default="1")
     parser.add_argument("--date", default=datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat())
     parser.add_argument("--output-root", type=Path, default=HUB)
     parser.add_argument("--no-index", action="store_true")
-    parser.add_argument("--kind", choices=["review", "remediation", "settings", "ux", "evolution", "followup", "audience", "charts", "meals", "glucose", "numeric", "ux-pwa", "modern", "cloud-web", "course-repeat", "add-button", "course-medicine", "modern-controls", "critique", "ux-fix-plan", "three-designs-plan", "dark-design", "three-styles-implementation", "family-sync-session", "journey-recovery", "render-fidelity", "plan-parity", "total-audit", "total-audit-fixes", "reliability"], default="review")
+    parser.add_argument("--kind", choices=["review", "remediation", "settings", "ux", "evolution", "followup", "audience", "charts", "meals", "glucose", "numeric", "ux-pwa", "modern", "cloud-web", "course-repeat", "add-button", "course-medicine", "modern-controls", "critique", "ux-fix-plan", "three-designs-plan", "dark-design", "three-styles-implementation", "family-sync-session", "journey-recovery", "render-fidelity", "plan-parity", "total-audit", "total-audit-fixes", "reliability", "linx-demo"], default="review")
     parser.add_argument("--apk", type=Path, help="Verified release APK to deliver with the remediation journal")
     parser.add_argument("--apk-metadata", type=Path, default=ROOT / "reviews/evidence/update/apk.json")
     args = parser.parse_args()
@@ -125,7 +170,12 @@ def main() -> None:
         if not re.fullmatch(r"\d+\.\d+\.\d+", metadata["version"]):
             raise ValueError("Invalid APK version")
 
-    if args.kind == "reliability":
+    if args.kind == "linx-demo":
+        source = ROOT / "reviews" / "linx-demo.md"
+        prefix = "интерфейс-LinX"
+        title = "LinX 1.7.1 — интерфейс синхронизации"
+        description = "сценарии, ограничения, изоляция от дневника и результаты проверок"
+    elif args.kind == "reliability":
         source = ROOT / "reviews" / "reliability.md"
         prefix = "сохранность-и-напоминания"
         title = "Сохранность, напоминания и доступность"
@@ -279,6 +329,27 @@ def main() -> None:
     folder = args.output_root / "дневник-здоровья"
     folder.mkdir(parents=True, exist_ok=True)
     archived = []
+    demo_entry = None
+    if args.kind == "linx-demo":
+        demo_prefix = "демо-LinX"
+        demo = folder / f"демо-LinX_v{args.version}_{args.date}.html"
+        build_linx_demo(demo)
+        content = content.replace("{{LINX_DEMO}}", str(demo))
+        content = content.replace("{{LINX_EVIDENCE}}", str(ROOT / "reviews/evidence/linx-demo"))
+        content = content.replace("{{LINX_SHA256}}", hashlib.sha256(demo.read_bytes()).hexdigest())
+        demo_entry = (f"| Дневник здоровья | [Демо LinX 1.7.1](дневник-здоровья/{demo.name}) "
+                      f"— вымышленные показания, сигналы и журнал | v{args.version} | {args.date} | HTML |")
+    if demo_entry:
+        for previous in folder.glob(f"{demo_prefix}_v*.html"):
+            match = re.fullmatch(rf"{re.escape(demo_prefix)}_v([0-9.]+)_([0-9-]+)\.html", previous.name)
+            if not match or (version_key(match[1]), match[2]) >= (version_key(args.version), args.date):
+                continue
+            archive = folder / "_архив" / previous.name
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            if archive.exists():
+                raise FileExistsError(f"Archive already exists: {archive}")
+            previous.rename(archive)
+            archived.append(previous.name)
     if args.kind == "dark-design":
         content, archived = build_dark_bundle(content, folder, args.version, args.date)
     if args.kind in ("ux", "evolution", "ux-pwa", "modern", "cloud-web", "course-medicine", "modern-controls"):
@@ -454,7 +525,7 @@ def main() -> None:
         old = previous_report.read_text(encoding="utf-8")
         repaired = old
         for old_name in archived:
-            if old_name.endswith((".apk", ".png")) or old_name.startswith("тёмные-концепции_v"):
+            if old_name.endswith((".apk", ".png", ".html")) or old_name.startswith("тёмные-концепции_v"):
                 repaired = repaired.replace(str(folder / old_name), str(folder / "_архив" / old_name))
         if repaired != old:
             previous_report.write_text(repaired, encoding="utf-8")
@@ -475,7 +546,7 @@ def main() -> None:
                 f"](дневник-здоровья/_архив/{old_name})",
             )
         lines = current.splitlines()
-        for row in [entry] + ([apk_entry] if apk_entry else []):
+        for row in filter(None, [entry, apk_entry, demo_entry]):
             row_target = re.search(r'\]\(([^)]+)\)', row)[1]
             matching = next((i for i, line in enumerate(lines) if f"]({row_target})" in line), None)
             if matching is not None:

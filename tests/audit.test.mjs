@@ -249,8 +249,12 @@ export async function run() {
   // переписывает другое, и человек перестаёт их получать.
   {
     const много = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, name: `Ч${i}` }))
-    const после = mergeRestoredSettings({ people: [], activePerson: '' }, { people: много, activePerson: 'p0' })
-    check('из копии берётся не больше потолка', после.people.length === MAX_PEOPLE, String(после.people.length))
+    try {
+      mergeRestoredSettings({ people: [], activePerson: '' }, { people: много, activePerson: 'p0' })
+      check('копия сверх потолка отклоняется целиком', false)
+    } catch (error) {
+      check('копия сверх потолка отклоняется целиком', error.message.includes(`больше ${MAX_PEOPLE} профилей`), error.message)
+    }
   }
 
   // ── снятая отметка не возвращается семейным обменом ──────────────────────

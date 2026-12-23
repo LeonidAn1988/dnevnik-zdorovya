@@ -142,11 +142,15 @@ export function Tour({
     // подсвеченное промахивается мимо свободной полосы. Второй проход
     // доводит — и на этом останавливаемся, чтобы не гоняться за экраном.
     const подвести = (element: HTMLElement) => {
+      // Шапка и нижняя панель Орбиты закреплены. Попытка подвести их к
+      // центру сдвигает только дневник и уводит его с выбранного времени.
+      if (element.closest('.orb-bar, .orb-nav')) return
+      const шапка = element.closest('.app')?.querySelector('.orb-bar')?.getBoundingClientRect().bottom ?? 0
       const свободно = Math.max(140, window.innerHeight - (карточка.current?.offsetHeight ?? 0) - ЗАЗОР * 2)
       const r = element.getBoundingClientRect()
       // Элемент выше свободной полосы — показываем его начало, а не середину:
       // у списка и карточки смысл несёт заголовок, а не строки посередине.
-      const цель = r.height > свободно ? ЗАЗОР : (свободно - r.height) / 2
+      const цель = Math.max(шапка + ЗАЗОР, (свободно + шапка - r.height) / 2)
       const сдвиг = r.top - цель
       if (Math.abs(сдвиг) > 2) window.scrollBy(0, сдвиг)
     }
@@ -233,6 +237,8 @@ export function Tour({
   // подсвеченное за верхний край экрана. Проверено на настройках при очень
   // крупном тексте: страница уезжала в самый низ, и подсветки не было вовсе.
   useEffect(() => {
+    // После прокрутки длинного пояснения следующее начинается с заголовка.
+    if (карточка.current) карточка.current.scrollTop = 0
     карточка.current?.focus({ preventScroll: true })
   }, [шаг])
 

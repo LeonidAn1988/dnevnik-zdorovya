@@ -9,8 +9,8 @@ const browser = await chromium.launch()
 const results = { profiles: [], failures: [], errors: [] }
 const full = process.argv.includes('--full')
 const profiles = full
-  ? ['journal','rhythm','clear'].flatMap(style => ['light','dark'].flatMap(theme => ['normal','xlarge'].map(scale => ({ style,theme,scale,width:360 }))))
-  : ['journal','rhythm','clear'].flatMap(style => ['light','dark'].map(theme => ({ style,theme,scale:'normal',width:390 })))
+  ? ['journal','rhythm','clear','orbit'].flatMap(style => ['light','dark'].flatMap(theme => ['normal','xlarge'].map(scale => ({ style,theme,scale,width:360 }))))
+  : ['journal','rhythm','clear','orbit'].flatMap(style => ['light','dark'].map(theme => ({ style,theme,scale:'normal',width:390 })))
 
 export async function patch(page, fields) {
   await page.evaluate(async fields => {
@@ -23,7 +23,7 @@ export async function patch(page, fields) {
     db.close()
   },fields)
   await page.reload({waitUntil:'domcontentloaded'})
-  await page.locator('nav.tabs').waitFor()
+  await page.locator('nav.tabs,nav.orb-nav').waitFor()
 }
 
 try {

@@ -1,12 +1,18 @@
-/* Three approved compositions over shared medical data and controls. */
+/* Shared medical data and controls across all presentations. */
 @font-face { font-family: Literata; font-style: normal; font-weight: 200 900; font-display: swap; src: url('/fonts/Literata.ttf') format('truetype'); }
 @font-face { font-family: 'Diary Sans'; font-style: normal; font-weight: 100 900; font-display: swap; src: url('/fonts/Roboto.ttf') format('truetype'); }
 @font-face { font-family: 'Diary Display'; font-style: normal; font-weight: 100 900; font-display: swap; src: url('/fonts/RobotoCondensed.ttf') format('truetype'); }
 
 .appearance-chooser h3 { margin-top: var(--space-4); }
-.appearance-choices { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--space-3); }
+.appearance-choices { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-3); }
+.appearance-chooser { container-type: inline-size; }
+@container (min-width: 42rem) {
+  .appearance-choices { grid-template-columns: repeat(4,minmax(0,1fr)); }
+}
 .appearance-choice { display: flex; flex-direction: column; gap: 9px; padding: 12px; font: inherit; color: var(--text-primary); background: var(--surface); text-align: start; border: 1px solid var(--border-strong); border-radius: 12px; min-width: 0; }
 .appearance-choice[aria-pressed=true] { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.appearance-choice strong, .appearance-choice__hint, .appearance-choice__selected { overflow-wrap: anywhere; }
+.appearance-choice:focus-visible { outline: 3px solid var(--accent-text); outline-offset: 3px; }
 .appearance-choice__hint { color: var(--text-secondary); font-size: var(--fs-1); }
 .appearance-choice__selected { font-size: var(--fs-1); font-weight: 650; color: var(--accent-text); }
 .appearance-preview { display: flex; flex-direction: column; gap: 8px; padding: 8px; width: 100%; max-width: 100%; min-width: 0; overflow: hidden; background: var(--preview-canvas); color: var(--preview-text); border-radius: 8px; font-family: 'Diary Sans',sans-serif; font-size: 12px; }
@@ -17,22 +23,34 @@
 .appearance-preview[data-style=journal] .appearance-preview__title { font-family: Literata,Georgia,serif; }
 .appearance-preview[data-style=rhythm] .appearance-preview__row { border-left: 1px solid var(--preview-secondary); padding-left: 8px; }
 .appearance-preview[data-style=clear] .appearance-preview__row { background: var(--preview-selected); padding: 8px; border-radius: 6px; }
+.appearance-orbit { align-self: center; display: block; width: min(100%, 88px); height: auto; }
+.appearance-preview[data-style=orbit] { gap: 4px; }
+.appearance-preview[data-style=orbit] .appearance-preview__line { display: none; }
+@container (min-width: 32rem) {
+  .appearance-preview { min-height: 178px; }
+  .appearance-preview__row { flex: 1; align-items: center; }
+  .appearance-orbit { margin-block: auto; }
+}
 .appearance-legacy { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--border); }
 .cabinet-extra-filters--legacy > summary { display: none; }
 /* Result rows are full-height records, never shrinking flex tracks. */
 .course-medicine-results > .sheet__row { flex: 0 0 auto; align-items: flex-start; }
 .course-medicine-results .sheet__name, .course-medicine-name { overflow-wrap: anywhere; }
 .course-medicine-choice { height: auto; white-space: normal; }
-@media (max-width: 600px) {
+@container (max-width: 32rem) {
   .appearance-choices { grid-template-columns: 1fr; }
   .appearance-choice { display: grid; grid-template-columns: minmax(0,96px) minmax(0,1fr); column-gap: 12px; align-items: center; }
   .appearance-preview { grid-row: span 3; }
   .appearance-preview__row { flex-direction: column; gap: 3px; }
   .appearance-preview__action { font-size: 11px; }
 }
+@container (max-width: 10rem) {
+  .appearance-choice { display: flex; align-items: flex-start; }
+  .appearance-preview__row { flex-direction: row; }
+}
 
 @media screen {
-  :root:is([data-interface=journal],[data-interface=rhythm],[data-interface=clear]) {
+  :root:is([data-interface=journal],[data-interface=rhythm],[data-interface=clear],[data-interface=orbit]) {
     --font: 'Diary Sans', system-ui, sans-serif;
     --radius: 14px;
     --radius-sm: 8px;
@@ -43,6 +61,9 @@
     --fs-5: 1.875rem;
     --concept-rail-width: 104px;
   }
+  :root[data-interface=orbit] { --mono: var(--font); --radius: 22px; --radius-sm: 14px; }
+  /* Let the last settings row scroll above the guide even on short screens. */
+  :root[data-interface=orbit] .app:has(> .tour) { padding-bottom: calc(60vh + var(--bottom-tabs-height, 72px)); }
   .app--concept { max-width: 1280px; padding-top: 0; padding-bottom: calc(var(--bottom-tabs-height,72px) + var(--space-5) + env(safe-area-inset-bottom)); }
   .app--concept :is(button,input,textarea,select) { font-family: var(--font); }
   .app--concept .btn { min-height: 48px; border-radius: var(--radius-sm); box-shadow: none; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }

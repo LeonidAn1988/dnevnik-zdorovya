@@ -96,6 +96,7 @@ export function CgmHistoryImport({ person, profileName, series, onArchiveChange 
     setBusy(true)
     try {
       const result = await platform().storage.importCgmHistory(person.id, history, preview)
+      window.dispatchEvent(new Event('diary-cgm-changed'))
       resetChoice()
       setStatus(`Добавлено ${count(result.added)}. Уже было ${count(result.identical)}.`)
       // Never arm the next sensor in the file automatically, even if only one remains.
@@ -116,6 +117,7 @@ export function CgmHistoryImport({ person, profileName, series, onArchiveChange 
     setBusy(true)
     try {
       await platform().storage.clearCgmHistory(person.id, confirmClear)
+      window.dispatchEvent(new Event('diary-cgm-changed'))
       setStatus('Локальная история Juggluco удалена.')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Не удалось удалить историю.')

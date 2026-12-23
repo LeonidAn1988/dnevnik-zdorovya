@@ -6,7 +6,7 @@ import {
   DEFAULT_SETTINGS, displayPresetOf, displayPresetPatch, describeDisplay,
   installWebPlatform, useIndexedDbFactory, platform, loadSettings, saveSettings,
   toJson, parseJson, mergeRestoredSettings,
-  INTERFACE_STYLES, normalizeInterfaceStyle, defaultRoute, groupOf,
+  INTERFACE_STYLES, normalizeInterfaceStyle, isConceptStyle, defaultRoute, groupOf,
 } from './build/api.mjs'
 
 export async function run() {
@@ -48,8 +48,17 @@ export async function run() {
     await platform().storage.saveSettings({ ...old, interfaceStyle: 'future-value' })
     assert.equal((await loadSettings()).interfaceStyle, 'classic')
   })
-  await check('три оформления переживают загрузку и не переносятся из семейной копии', async () => {
-    for (const interfaceStyle of ['journal', 'rhythm', 'clear']) {
+  const styles = ['journal', 'rhythm', 'clear', 'orbit']
+  await check('Орбита доступна отдельно от прежних оформлений и размера текста', () => {
+    assert.deepEqual(INTERFACE_STYLES.filter(isConceptStyle), styles)
+    assert.equal(isConceptStyle('unknown'), false)
+    assert.equal(describeDisplay({ ...old, interfaceStyle: 'orbit' }), 'орбита · тёмная · текст очень крупный')
+    for (const key of ['compact', 'comfortable', 'modern']) {
+      assert.equal(displayPresetOf({ ...displayPresetPatch(key), interfaceStyle: 'orbit' }), null)
+    }
+  })
+  await check('четыре оформления переживают загрузку и не переносятся из семейной копии', async () => {
+    for (const interfaceStyle of styles) {
       const settings = { ...old, interfaceStyle }
       await saveSettings(settings)
       assert.deepEqual(await loadSettings(), settings)
@@ -103,16 +112,18 @@ export async function run() {
     assert.equal(displayPresetOf({ textScale: 'xlarge', density: 'roomy' }), null)
   })
   await check('оформление переносится без потерь через формат резервной копии', () => {
-    const settings = { ...old, ...displayPresetPatch('modern'), textScale: 'large' }
-    const back = parseJson(toJson({ measurements: [], medicines: [], regimens: [], labs: [], tombstones: [], settings }))
-    assert.equal(back.settings.interfaceStyle, 'modern')
-    assert.equal(back.settings.textScale, 'large')
-    assert.equal(back.settings.density, 'compact')
+    for (const interfaceStyle of INTERFACE_STYLES) {
+      const settings = { ...old, ...displayPresetPatch('modern'), textScale: 'large', interfaceStyle }
+      const back = parseJson(toJson({ measurements: [], medicines: [], regimens: [], labs: [], tombstones: [], settings }))
+      assert.equal(back.settings.interfaceStyle, interfaceStyle)
+      assert.equal(back.settings.textScale, 'large')
+      assert.equal(back.settings.density, 'compact')
+    }
   })
   await check('восстановление новой или старой копии сохраняет локально выбранный стиль', () => {
-    for (const localStyle of ['classic', 'modern']) {
+    for (const localStyle of INTERFACE_STYLES) {
       const local = { ...old, interfaceStyle: localStyle }
-      for (const incoming of [old, { ...old, interfaceStyle: 'classic' }, { ...old, interfaceStyle: 'modern' }]) {
+      for (const incoming of [old, ...INTERFACE_STYLES.map(interfaceStyle => ({ ...old, interfaceStyle }))]) {
         const merged = mergeRestoredSettings(local, incoming)
         assert.equal(merged.interfaceStyle, localStyle)
         assert.equal(merged.textScale, local.textScale)

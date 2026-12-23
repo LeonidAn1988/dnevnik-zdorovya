@@ -9,7 +9,7 @@ import { join, extname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { FROZEN, seed, settleAny, settle, go } from '../tools/visual.mjs'
 
-const out = 'reviews/evidence/offline-build'
+const out = process.env.EVIDENCE_DIR ?? 'reviews/evidence/offline-build'
 mkdirSync(out, { recursive: true })
 const temp = mkdtempSync(join(tmpdir(), 'omron-offline-'))
 const snapshot = dir => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => {

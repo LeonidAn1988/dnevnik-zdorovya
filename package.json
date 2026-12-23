@@ -47,6 +47,8 @@
     "test:plan-parity": "node tests/plan-parity-journeys.mjs",
     "test:render-fidelity": "node tests/render-fidelity-ui.mjs",
     "test:paths": "node tests/measurement-paths-ui.mjs && node tests/intake-paths-ui.mjs && node tests/person-labels-ui.mjs && node tests/reminder-owners-ui.mjs",
+    "test:orbit": "node tests/orbit-model.mjs && node tests/orbit-home-ui.mjs && node tests/orbit-appearance-ui.mjs",
+    "test:online": "node tests/online-projection.mjs && node tests/online-transport.mjs && node tests/online-transport-browser.mjs && node tests/online-app-ui.mjs",
     "test:appearance": "node tests/appearance-flows.mjs && node tests/appearance-ui.mjs --full",
     "appearance:tokens": "node tools/build-appearance.mjs",
     "test:appearance:accessibility": "node tests/appearance-accessibility.mjs",

@@ -1,0 +1,377 @@
+/* The dial lives on the same paper as the day list. Only a short screen needs
+   to scroll to the secondary shortcuts. The app supplies header and navigation. */
+.orbit-home {
+  --oh-edge:5%;
+  --oh-ink:var(--ink);
+  color:var(--oh-ink);
+  font-variant-numeric:tabular-nums;
+  line-height:1.35;
+  width:100%;
+  max-width:1140px;
+  margin-inline:auto;
+  padding-bottom:16px;
+  overflow-wrap:anywhere;
+}
+.orbit-home :where(h1,h2,h3,p,ol) {margin:0;padding:0}
+.orbit-home :where(button:not([data-orbit-event])) {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  min-height:48px;
+  min-width:48px;
+  font:inherit;
+  font-weight:550;
+  color:inherit;
+  background:none;
+  border:0;
+  padding:0;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  touch-action:manipulation;
+}
+.orbit-home button svg {flex:none}
+.orbit-home :where(.oh-focus,.oh-actions,.oh-timers) button {scroll-margin-top:85px}
+.orbit-home[data-desktop=false] :where(.oh-focus,.oh-actions,.oh-timers) button {
+  scroll-margin-bottom:calc(72px + env(safe-area-inset-bottom));
+}
+.orbit-home button:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+.orbit-home button:disabled,.orbit-home button[aria-disabled=true] {cursor:default}
+.orbit-home button:active:not(:disabled,[aria-disabled=true]) {opacity:.78}
+:where(.orbit-home) .oh-stage {min-width:0;container-type:inline-size;text-align:center;overflow-anchor:none}
+:where(.orbit-home) .oh-picture {position:relative;width:100%;height:clamp(98cqw,100svh - 418px,117cqw)}
+:where(.orbit-home) .oh-focus {margin:auto;max-width:510px;padding-inline:var(--oh-edge)}
+:where(.orbit-home) .oh-selection {
+  display:grid;
+  grid-template-columns:48px minmax(0,1fr) 48px;
+  align-items:center;
+  margin:0 -10px 12px;
+  min-height:119px;
+  padding-block:6px;
+}
+:where(.orbit-home) .oh-selection > div {grid-column:2}
+:where(.orbit-home) .oh-selection > div:only-child {grid-column:1 / -1}
+:where(.orbit-home) .oh-selection > button:first-child svg {transform:rotate(180deg)}
+:where(.orbit-home) .oh-selection button:disabled {opacity:.28}
+:where(.orbit-home) .oh-selection b {color:var(--warm);font-size:.95em;font-weight:580}
+:where(.orbit-home) .oh-selection b[data-done=true] {color:var(--accent)}
+:where(.orbit-home) .oh-selection h1 {
+  font-size:clamp(1.48em,8cqw,2.1em);
+  line-height:1.13;
+  letter-spacing:-.03em;
+  font-weight:650;
+  margin-block:.15em;
+  color:var(--ink);
+}
+:where(.orbit-home) .oh-selection p {font-size:1em;line-height:1.32;color:var(--ink);text-wrap:balance}
+.orbit-home .oh-primary {
+  width:100%;
+  min-height:62px;
+  border-radius:36px;
+  color:var(--on-accent);
+  background:var(--accent);
+  font-size:1.19em;
+  font-weight:660;
+  letter-spacing:-.01em;
+  padding:12px 18px;
+  gap:10px;
+  box-shadow:inset 0 2px 1px #effff755,inset 0 -3px 1px #05272f26,0 6px 21px var(--lift);
+}
+.orbit-home .oh-primary[data-done=true] {
+  color:var(--accent);
+  background:var(--tint);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent);
+}
+.orbit-home .oh-mobile {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  margin-top:10px;
+  gap:0 6px;
+}
+.orbit-home .oh-mobile button {gap:5px;font-size:.95em}
+.orbit-home .oh-link,:where(.orbit-home) .oh-timer {color:var(--accent);font-size:.96em;padding-block:6px}
+:where(.orbit-home) .oh-side {min-width:0;padding-inline:var(--oh-edge)}
+:where(.orbit-home) .oh-side h3,:where(.orbit-home) .oh-task h3,:where(.orbit-home) .oh-early h3 {font-size:1.13em;color:var(--ink);font-weight:620;letter-spacing:-.015em}
+:where(.orbit-home) .oh-side h3 {border-top:1px solid var(--line);margin:18px 0 9px;padding-top:16px}
+:where(.orbit-home) .oh-date {font-weight:550;color:var(--warm)}
+:where(.orbit-home) .oh-date::first-letter {text-transform:uppercase}
+:where(.orbit-home) .oh-top {display:flex;align-items:center;justify-content:space-between;gap:10px}
+:where(.orbit-home) .oh-top h2 {font-size:1.42em;font-weight:640;letter-spacing:-.025em;color:var(--ink)}
+:where(.orbit-home) .oh-count {color:var(--accent);font-size:1.06em;font-weight:650;white-space:nowrap}
+:where(.orbit-home) .oh-tabs {display:flex;flex-wrap:wrap;gap:0 16px;border-bottom:1px solid var(--line)}
+.orbit-home .oh-tabs button {font-size:.96em}
+.orbit-home .oh-tabs button[aria-pressed=true] {color:var(--accent);box-shadow:inset 0 -3px 0 var(--accent)}
+.orbit-home .oh-tabs button[aria-label] {margin-left:auto;color:var(--accent)}
+:where(.orbit-home) .oh-list {list-style:none;padding-inline:4px;position:relative;scrollbar-width:thin}
+:where(.orbit-home) .oh-list li + li {border-top:1px solid var(--line)}
+.orbit-home .oh-list button {
+  width:100%;
+  display:grid;
+  grid-template-columns:auto auto minmax(0,1fr) auto;
+  min-height:72px;
+  padding:9px 5px;
+  text-align:left;
+  gap:clamp(7px,1vw,13px);
+  position:relative;
+}
+:where(.orbit-home) .oh-list button[aria-current=true],:where(.orbit-home) .oh-list button[aria-current=true] small {color:var(--warm)}
+:where(.orbit-home) .oh-list button[aria-current=true]::before {
+  content:"";
+  position:absolute;
+  left:-3px;
+  width:3px;
+  height:52%;
+  border-radius:4px;
+  background:currentColor;
+}
+:where(.orbit-home) .oh-list time {font-weight:560}
+:where(.orbit-home) .oh-list b {font-weight:620}
+:where(.orbit-home) .oh-list small {display:block;margin-top:3px;color:var(--muted);font-size:.88em;font-weight:450}
+:where(.orbit-home) .oh-list i {
+  display:grid;
+  place-items:center;
+  width:2.1em;
+  height:2.1em;
+  border-radius:50%;
+  font-style:normal;
+  color:var(--sky);
+  background:color-mix(in srgb,currentColor 11%,var(--paper));
+}
+:where(.orbit-home) .oh-list i[data-kind=pill] {color:var(--warm)}
+:where(.orbit-home) .oh-list i[data-kind=glucose] {color:var(--accent)}
+:where(.orbit-home) .oh-list i.oh-checked {width:23px;height:23px;color:var(--accent)}
+:where(.orbit-home) .oh-empty {color:var(--muted);padding-block:14px}
+:where(.orbit-home) .oh-actions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));gap:5px 10px}
+.orbit-home .oh-actions button,.orbit-home .oh-menu button {text-align:left;justify-content:start;padding:5px 0}
+:where(.orbit-home) .oh-actions button {font-size:.94em}
+:where(.orbit-home) .oh-actions svg,:where(.orbit-home) .oh-menu svg,:where(.orbit-home) .oh-task h3 svg {color:var(--accent)}
+:where(.orbit-home) .oh-timers > div {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 12px}
+:where(.orbit-home) .oh-timers p {color:var(--muted)}
+.orbit-home .oh-sheet {
+  width:min(100%,520px);
+  max-height:90dvh;
+  color:var(--ink);
+  background:var(--panel);
+  border-radius:28px 28px 0 0;
+  overscroll-behavior:contain;
+}
+.orbit-home .oh-sheet .sheet__body {padding:15px 5.5% max(22px,env(safe-area-inset-bottom));gap:10px}
+:where(.orbit-home) .oh-sheet .oh-top h2:focus {outline:0}
+:where(.orbit-home) .oh-owner {color:var(--muted)}
+:where(.orbit-home) .oh-menu {display:grid}
+.orbit-home .oh-menu button {min-height:60px;gap:14px}
+:where(.orbit-home) .oh-menu button + button,:where(.orbit-home) .oh-task + .oh-task {border-top:1px solid var(--line)}
+:where(.orbit-home) .oh-menu button svg:last-child {margin-left:auto;color:var(--muted)}
+:where(.orbit-home) .oh-task {padding:14px 0 6px}
+:where(.orbit-home) .oh-task h3 {display:flex;align-items:center;gap:8px}
+:where(.orbit-home) .oh-task p,:where(.orbit-home) .oh-early p {margin-block:8px 13px;color:var(--muted)}
+.orbit-home .oh-task .oh-primary {min-height:52px;font-size:1.05em}
+.orbit-home .oh-early .oh-link {width:100%;margin-top:5px}
+.orbit-home [role=alert] {color:var(--warning);margin-bottom:10px}
+.orbit-home[data-desktop=true] {
+  --oh-edge:0px;
+  display:grid;
+  padding-inline:clamp(0px,590px - 50vw,22px);
+  grid-template-columns:minmax(0,1.02fr) minmax(0,1fr);
+  column-gap:clamp(34px,6vw,86px);
+  align-items:start;
+}
+.orbit-home[data-desktop=true] .oh-picture {height:clamp(420px,57svh,575px)}
+.orbit-home[data-desktop=true] .oh-picture::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  background:linear-gradient(90deg,var(--paper),transparent 6%,transparent 94%,var(--paper));
+}
+.orbit-home[data-desktop=true] .oh-focus {padding-inline:3%}
+.orbit-home[data-desktop=true] .oh-side {padding-block:clamp(16px,3.8svh,42px)}
+.orbit-home[data-desktop=true] .oh-side h2 {font-size:clamp(1.8em,3.2vw,2.35em);margin-block:7px 16px}
+.orbit-home[data-desktop=true] .oh-side .oh-list {max-height:clamp(288px,54svh,525px);overflow-y:auto;overscroll-behavior:contain}
+.orbit-home[data-desktop=true] .oh-sheet {margin:auto;border-radius:28px}
+/* Reserve space for the main action above the bottom navigation. At 284px
+   the five markers still fit with full-size touch targets. */
+@media (max-width:520px) {
+  .orbit-home .oh-picture {max-height:max(284px,100svh - 350px)}
+}
+@media (max-width:355px) {
+  .orbit-home .oh-picture {max-height:max(284px,100svh - 314px)}
+}
+@container(max-width:355px) {
+  :where(.orbit-home) .oh-selection {margin-inline:-14px;min-height:101px}
+  :where(.orbit-home) .oh-selection b,:where(.orbit-home) .oh-selection p {font-size:.91em}
+  .orbit-home .oh-primary {font-size:1.08em}
+  .orbit-home .oh-mobile button {font-size:.86em}
+}
+@media (max-width:390px) {
+  :where(.orbit-home) .oh-actions {grid-template-columns:repeat(2,minmax(0,1fr))}
+  :where(.orbit-home) .oh-tabs {column-gap:10px}
+}
+@media (max-height:715px) {
+  :where(.orbit-home) .oh-selection {min-height:98px;margin-bottom:8px}
+  .orbit-home .oh-primary {min-height:55px}
+  .orbit-home .oh-mobile {margin-top:4px}
+}
+@media (hover:hover) {
+  .orbit-home :where(.oh-actions,.oh-menu,.oh-list,.oh-mobile) button:hover {color:var(--accent)}
+}
+@media (prefers-reduced-motion:reduce) {
+  .orbit-home .oh-sheet[open] {animation:none}
+}
+
+/* Group actions keep a stable place as individual doses are checked off. */
+:where(.orbit-home) .oh-focus[data-quick=true] .oh-selection {
+  min-height:0;
+  margin-bottom:0;
+  padding-block:4px 0;
+}
+:where(.orbit-home) .oh-focus[data-quick=true] .oh-selection h1 {margin:0;font:inherit}
+.orbit-home .oh-selection .oh-all {
+  color:var(--accent);font-weight:655;font-size:1.13em;
+  gap:4px;padding-inline:4px;
+}
+:where(.orbit-home) .oh-all #oh-remaining {display:block;line-height:1.16;font-size:clamp(14px,.83em,18px);font-weight:550;color:var(--ink)}
+/* A notice grows below the selected action. On mobile the browser would
+   otherwise anchor the following graph and move the touched button. */
+html:has(.orbit-home .oh-focus[data-quick=true]) {overflow-anchor:none}
+:where(.orbit-home) .oh-doses {text-align:left;line-height:1.2;position:relative}
+:where(.orbit-home) .oh-dose {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+  gap:10px;padding-block:6px;min-height:60px;
+}
+:where(.orbit-home) .oh-dose + .oh-dose {border-top:1px solid var(--line)}
+.orbit-home .oh-dose [role=alert] {grid-column:1/-1;line-height:1.35;margin:0 0 6px}
+.orbit-home .oh-dose button[aria-describedby] {outline:2px solid var(--warning);outline-offset:2px}
+:where(.orbit-home) .oh-dose strong,:where(.orbit-home) .oh-dose small {display:block;overflow-wrap:anywhere}
+/* The check mark occupies 20 px on the first line. Reserve the wrapped
+   height in both states, including at the largest font size. */
+:where(.orbit-home) .oh-dose strong {display:grid;font-size:1.04em;font-weight:650}
+:where(.orbit-home) .oh-dose strong::before {content:attr(data-reserve);text-indent:20px;visibility:hidden}
+:where(.orbit-home) .oh-dose strong::before,:where(.orbit-home) .oh-dose strong>span {grid-area:1/1;align-self:center;min-width:0}
+:where(.orbit-home) .oh-dose small {font-size:.875em;color:var(--muted);margin-top:3px}
+.orbit-home .oh-dose button {
+  min-height:48px;width:7.85em;padding:8px 11px;gap:4px;
+  color:var(--on-accent);background:var(--accent);
+  font-size:1em;font-weight:660;border-radius:26px;
+  font-variant-numeric:tabular-nums;
+}
+:where(.orbit-home) .oh-dose[data-done=true] strong {color:var(--accent)}
+:where(.orbit-home) .oh-dose strong svg {vertical-align:-2px;margin-right:4px}
+.orbit-home .oh-dose[data-done=true] button {background:var(--tint);color:var(--accent)}
+:where(.orbit-home) .oh-dose-live {
+  position:absolute;width:1px;height:1px;overflow:hidden;
+  clip-path:inset(50%);white-space:nowrap;
+}
+@media (hover:hover) {
+  .orbit-home .oh-dose button:enabled:hover,.orbit-home .oh-all:hover {text-decoration:underline;text-underline-offset:3px}
+}
+@media (max-height:740px) {
+  .orbit-home[data-desktop=false] .oh-stage:has(.oh-focus[data-quick=true]) .oh-picture {
+    max-height:max(268px,100svh - 372px)
+  }
+  .orbit-home[data-desktop=true] .oh-stage:has(.oh-focus[data-quick=true]) .oh-picture {
+    max-height:max(344px,100svh - 305px)
+  }
+}
+@container(max-width:355px) {
+  :where(.orbit-home) .oh-dose {gap:6px;padding-block:4px;min-height:56px}
+  :where(.orbit-home) .oh-dose small {font-size:.82em}
+  .orbit-home .oh-dose button {width:7.55em;padding-inline:8px;font-size:.94em}
+}
+
+@media (max-height:665px) {
+  :where(.orbit-home) .oh-focus[data-quick=true] .oh-mobile {margin-top:0}
+}
+
+@container (max-width:380px) {
+  :where(.orbit-home) .oh-dose[data-long] {grid-template-columns:1fr;gap:8px;padding-block:12px}
+  .orbit-home .oh-dose[data-long] button {width:100%}
+}
+
+:where(.orbit-home) .oh-task[data-journal-target] {
+  background:var(--tint);border-radius:18px;padding:12px;
+  outline:2px solid var(--accent);outline-offset:1px
+}
+:where(.orbit-home) .oh-task[data-journal-target] .oh-source {display:block;color:var(--accent);font-weight:650;font-size:.88em;margin:0 0 5px}
+:where(.orbit-home) .oh-task[data-journal-target]+.oh-task {border-top:0}
+:where(.orbit-home) .oh-task[data-journal-target] .oh-primary[data-done=true] {background:var(--panel)}
+
+.orbit-home[data-journey] .oh-selection {min-height:104px;margin-bottom:6px}
+.orbit-home[data-journey] .oh-selection h1 {font-size:clamp(1.38em,7cqw,2em)}
+.orbit-home[data-journey] .oh-selection p {margin-top:3px}
+.orbit-home[data-journey] .oh-mobile {margin-top:3px}
+.orbit-home[data-journey=orbit] .oh-picture {height:clamp(280px,100svh - 452px,112cqw)}
+@media(min-width:940px) and (max-height:820px) {
+  .orbit-home[data-journey=orbit] .oh-picture {height:max(342px,100svh - 380px)}
+}
+@media (max-height:710px) and (max-width:600px) {
+  .orbit-home[data-journey] .oh-selection {padding-block:3px}
+  .orbit-home[data-journey] .journey-plan-label {display:none}
+  .orbit-home[data-journey] .oh-focus>.oh-primary {min-height:52px;padding-block:9px}
+  .orbit-home[data-journey] .oh-selection h1 {margin-block:2px}
+}
+.orbit-home[data-journey][data-desktop=false] .oh-focus[data-quick=true] .oh-selection {
+  min-height:0;margin-bottom:0;padding-block:4px 0
+}
+.orbit-home[data-journey][data-desktop=false] .oh-focus[data-quick=true] h1 {font:inherit;margin:0}
+.orbit-home[data-journey][data-desktop=false] .oh-selection .oh-all {font-size:1em;line-height:1.24}
+@media (max-width:600px) and (max-height:790px) {
+  :root[data-text=xlarge] .orbit-home[data-journey] .oh-selection {padding-block:3px;margin-bottom:3px}
+  :root[data-text=xlarge] .orbit-home[data-journey] .oh-selection h1 {margin-block:2px}
+  :root[data-text=xlarge] .orbit-home[data-journey] .oh-focus>.oh-primary {min-height:52px;padding-block:9px}
+}
+/* Leave both lower corners clear of all 48px clock targets. Keep the two
+   actions labelled and keep the watch circular, even at 320 x 640. */
+@container (height < 334px) {
+  .orbit-home[data-journey=orbit] .day-scene .sky {--day-face:min(96cqw,clamp(242px,86cqh,264px))}
+  .orbit-home[data-journey=orbit] .day-scene button.day-watch {
+    width:70px;bottom:0;right:4px;padding-inline:0;gap:0;font-size:clamp(15px,4.7cqw,17px)
+  }
+  .orbit-home[data-journey=orbit] .day-watch svg {display:none}
+}
+
+/* Keep both actions in their own column as the browser bars appear and
+   disappear. A height breakpoint here can put a dose under a day-list tap. */
+@container(max-width:420px) {
+  .orbit-home[data-journey] .oh-focus[data-inline-day] {
+    display:grid;grid-template-columns:minmax(0,1fr) 98px;column-gap:12px;align-items:stretch
+  }
+  :where(.orbit-home) .oh-focus[data-inline-day] > * {grid-column:1/-1}
+  .orbit-home .oh-focus[data-inline-day] > .oh-primary {
+    grid-column:1;grid-row:2;min-height:52px;padding:8px;gap:6px;line-height:1.2;font-size:1.04em
+  }
+  :where(.orbit-home) .oh-focus[data-inline-day] .oh-selection b[data-past] {
+    display:block;margin-inline:-32px;line-height:1.4;font-size:clamp(16px,5.1cqw,1em)
+  }
+  :where(.orbit-home) .oh-focus[data-inline-day] .oh-action-tail,
+  :where(.orbit-home) .oh-focus[data-inline-day] .oh-selection b:not([data-past]) :is(.journey-done-label,.journey-plan-label) {
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+  }
+  .orbit-home .oh-focus[data-inline-day] .oh-mobile {display:contents}
+  .orbit-home .oh-focus[data-inline-day] .oh-mobile button:first-child {
+    grid-column:2;grid-row:2;font-weight:625;font-size:clamp(16px,5cqw,18px);
+    border:1px solid var(--accent);border-radius:26px;color:var(--accent);gap:4px;
+    min-height:52px;line-height:1.18
+  }
+  .orbit-home .oh-focus[data-inline-day] .oh-mobile button:first-child svg {display:none}
+  .orbit-home .oh-focus[data-inline-day] .oh-mobile button+button {grid-column:1/-1;justify-self:center}
+}
+
+/* A late appointment may wrap a long profile name differently after a mark.
+   Reserve the original height while keeping one accessible label. */
+:where(.orbit-home) .oh-selection b[data-reserve] {display:grid}
+:where(.orbit-home) .oh-selection b[data-reserve]::before {content:attr(data-reserve);visibility:hidden}
+:where(.orbit-home) .oh-selection b[data-reserve]::before,:where(.orbit-home) .oh-selection b[data-reserve]>span {grid-area:1/1;align-self:center}
+:where(.orbit-home) .oh-focus[data-inline-day] .oh-selection b[data-past][data-reserve] {display:grid}
+
+.orbit-home .oh-actions button[aria-pressed=true] {color:var(--accent);font-weight:650}
+.orbit-home .oh-actions button[aria-pressed=true] svg {outline:5px solid var(--tint);background:var(--tint);border-radius:50%}
+.orbit-home .oh-undo-notice {
+  font-size:.94rem;
+  color:var(--muted);
+  line-height:1.35;
+  padding:10px 0 4px;
+  overflow-wrap:anywhere;
+}

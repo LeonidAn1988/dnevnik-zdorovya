@@ -1,0 +1,129 @@
+/* Top layer keeps all of the dial, including the preview and the daily
+   action, inert. Only the moving pearls use an animated transform. */
+html:has(.orbit-home .fan-layer[open]) {overflow:hidden;overscroll-behavior:none}
+.orbit-home dialog.fan-layer {
+  position:fixed;inset:0;
+  width:100%;height:100%;
+  max-width:none;max-height:none;
+  margin:0;padding:0;border:0;
+  overflow:hidden;overscroll-behavior:contain;
+  background:transparent;color:var(--ink);
+  box-shadow:none;font-family:var(--font);
+  -webkit-tap-highlight-color:transparent;
+}
+.orbit-home .fan-layer::backdrop {
+  background:#080d2685;
+  backdrop-filter:blur(2.5px);
+}
+:where(.orbit-home) .fan-layer .fan-track,:where(.orbit-home) .fan-layer > button {
+  position:absolute;
+  left:var(--cx);top:var(--cy);
+  border-radius:50%;
+  translate:-50% -50%;
+  box-sizing:border-box;
+}
+:where(.orbit-home) .fan-layer .fan-track {
+  width:calc(2 * var(--r));aspect-ratio:1;pointer-events:none;
+  border:1.75px solid #fff2d6c9;
+  background:radial-gradient(circle,#111a38 54%,#202e50c4 78%);
+  box-shadow:0 0 0 6px #b6d2fa1a,0 0 24px #132042a8,inset 0 0 20px #a5b4df38;
+}
+:where(.orbit-home) .fan-track::after {
+  content:"";position:absolute;inset:8px;
+  border-radius:50%;border:1px dashed #ffe3c861;
+}
+.orbit-home .fan-layer > button {
+  flex-direction:column;gap:3px;
+  font-variant-numeric:tabular-nums;
+  line-height:1.08;letter-spacing:0;
+  box-shadow:0 5px 16px #060e285c,inset 0 1px 3px #fff3;
+}
+.orbit-home .fan-layer [data-fan-close] {
+  width:48px;height:48px;z-index:1;
+  color:#342238;background:linear-gradient(155deg,#ffe5ba,#ff9977);
+  border:2px solid #fff3d4;
+}
+.orbit-home .fan-layer [data-fan-list] {
+  width:var(--hub);height:var(--hub);
+  font-size:clamp(13px,calc(var(--size) * .14),16px);
+  border:1px solid #aebdde94;background:#2c3a5b;color:#fffaf0;
+}
+.orbit-home .fan-layer [data-fan-item] {
+  --tone:#ffbf98;
+  width:var(--size);height:var(--size);
+  border:2px solid var(--tone);
+  background:linear-gradient(to bottom,color-mix(in srgb,var(--tone) 15%,var(--panel)),var(--panel) 70%);
+  color:var(--ink);
+  font-size:clamp(14px,calc(var(--size) * .14),18px);
+}
+:where(.orbit-home) .fan-layer [data-fan-item][data-kind=bp] {--tone:#88ead5}
+:where(.orbit-home) .fan-layer [data-fan-item][data-kind=glucose] {--tone:#abcaff}
+:where(.orbit-home) .fan-layer [data-fan-item] > svg {color:var(--warm)}
+:where(.orbit-home) .fan-layer [data-kind=bp] > svg {color:var(--accent)}
+:where(.orbit-home) .fan-layer [data-kind=glucose] > svg {color:var(--sky)}
+:where(.orbit-home) .fan-layer [data-fan-item] b {
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+  overflow:hidden;max-width:92%;font-weight:655;line-height:1.13;
+  text-wrap:balance;overflow-wrap:anywhere;
+}
+:where(.orbit-home) .fan-layer [data-fan-item] time {color:var(--muted);font-size:1em;font-weight:540}
+:where(.orbit-home) .fan-layer [data-fan-item] i {
+  position:absolute;right:4%;top:3%;
+  display:grid;place-items:center;
+  width:25%;aspect-ratio:1;border-radius:50%;
+  background:#91f5da;color:#062822;border:1.5px solid #152333;
+}
+.orbit-home .fan-layer button:focus-visible {outline:3px solid #fff3be;outline-offset:3px}
+@media (hover:hover) {
+  .orbit-home .fan-layer[data-ready=true] button:hover {outline:2px solid white;outline-offset:2px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  :where(.orbit-home) .fan-layer[open]::backdrop,:where(.orbit-home) .fan-layer[open] .fan-track,:where(.orbit-home) .fan-layer[open] [data-fan-list] {
+    animation:orbit-fan-dim 160ms ease-out both;
+  }
+  :where(.orbit-home) .fan-layer[open][data-phase=opening] [data-fan-item] {
+    animation:orbit-fan-open 265ms cubic-bezier(.21,.72,.24,1) var(--delay) both;
+  }
+  :where(.orbit-home) .fan-layer[open][data-phase=closing] [data-fan-item] {
+    animation:orbit-fan-fold 165ms cubic-bezier(.54,.04,.74,.36) both;
+  }
+  :where(.orbit-home) .fan-layer[open][data-phase=closing]::backdrop,:where(.orbit-home) .fan-layer[open][data-phase=closing] .fan-track,:where(.orbit-home) .fan-layer[open][data-phase=closing] [data-fan-list] {animation:orbit-fan-clear 165ms ease-in both}
+}
+@keyframes orbit-fan-dim {from{opacity:0}}
+@keyframes orbit-fan-clear {to{opacity:0}}
+@keyframes orbit-fan-open {
+  from {opacity:0;transform:translate(var(--dx),var(--dy)) scale(.32)}
+  42% {opacity:1;transform:translate(var(--mx),var(--my)) scale(.82)}
+  to {opacity:1;transform:none}
+}
+@keyframes orbit-fan-fold {
+  from {opacity:1;transform:none}
+  to {opacity:0;transform:translate(var(--dx),var(--dy)) scale(.32)}
+}
+
+/* Keep confirmations outside the paths of the flying markers. */
+:where(.orbit-home) .fan-doses {
+  --w:min(426px,100% - 24px);
+  position:absolute;
+  left:clamp(12px,var(--cx) - var(--w)/2,100% - var(--w) - 12px);
+  width:var(--w);overflow-y:auto;overscroll-behavior:contain;
+  border-radius:22px;container-type:inline-size;
+}
+:where(.orbit-home) .fan-doses .oh-doses {
+  padding:13px 15px 9px;
+  color:var(--ink);background:var(--paper);
+  font-size:1rem;
+}
+:where(.orbit-home) .fan-doses .oh-doses h3 {font-size:.94em;font-weight:600;color:var(--accent);margin-bottom:5px}
+:where(.orbit-home) .fan-doses .oh-dose {text-align:left}
+.orbit-home .fan-layer .oh-dose button:focus-visible {outline-color:var(--accent)}
+:where(.orbit-home) .fan-layer:not([data-ready=true]) .fan-doses {visibility:hidden}
+@media (prefers-reduced-motion:no-preference) {
+  :where(.orbit-home) .fan-layer[data-ready=true] .fan-doses {animation:orbit-fan-dim .14s ease-out both}
+}
+.orbit-home .fan-layer [data-fan-item] strong {
+  max-width:90%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}

@@ -7,8 +7,8 @@ const base = process.env.URL ?? 'http://127.0.0.1:5199'
 const browser = await chromium.launch()
 const errors = []
 
-async function setSettings(page, interfaceStyle) {
-  await page.evaluate(async style => {
+async function setSettings(page, interfaceStyle, patch = {}) {
+  await page.evaluate(async ({ style, patch }) => {
     const db = await new Promise((resolve, reject) => {
       const request = indexedDB.open('omron-bp')
       request.onsuccess = () => resolve(request.result)
@@ -21,12 +21,82 @@ async function setSettings(page, interfaceStyle) {
     })
     await new Promise((resolve, reject) => {
       const transaction = db.transaction('meta', 'readwrite')
-      transaction.objectStore('meta').put({ ...settings, interfaceStyle: style, guideOffered: true }, 'settings')
+      transaction.objectStore('meta').put({ ...settings, interfaceStyle: style, guideOffered: true, ...patch }, 'settings')
       transaction.oncomplete = resolve
       transaction.onerror = () => reject(transaction.error)
     })
     db.close()
-  }, interfaceStyle)
+  }, { style: interfaceStyle, patch })
+}
+
+async function orbitTour(width, overview, family) {
+  const context = await browser.newContext({
+    viewport: { width, height: width === 320 ? 568 : 844 }, hasTouch: width < 600, locale: 'ru-RU',
+    colorScheme: width === 320 ? 'dark' : 'light', reducedMotion: 'reduce',
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(7500)
+  page.on('pageerror', error => errors.push('Орбита ' + width + ': ' + error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  await page.route('https://api.github.com/**', route => route.fulfill({ json: [] }))
+  await page.clock.install({ time: new Date(FROZEN) })
+  await page.goto(base)
+  await settleAny(page)
+  await seed(page, FROZEN)
+  await setSettings(page, 'orbit', {
+    sections: { overview, bp: true, intake: true, cabinet: true },
+    textScale: width === 320 ? 'xlarge' : 'normal', density: width === 320 ? 'roomy' : 'normal',
+    ...(family && { people: [{ id: 'p1', name: 'Виктор', deviceUser: 1 }, { id: 'p2', name: 'Родитель', deviceUser: 2 }] }),
+  })
+  await page.reload()
+  await page.locator('.app[data-style=orbit]').waitFor()
+  await page.locator('.orb-bar').getByRole('button', { name: 'Настройки', exact: true }).click()
+  await page.locator('[data-tour=set-guide] button').click()
+  const steps = [
+    ...(overview ? [['orbit', 'Круг суток'], ['orbit-action', 'Выбранное дело']] : []),
+    ...(family ? [['person', 'Чей это дневник']] : []),
+    ['concept-navigation', 'Разделы дневника'],
+    ['set-display', 'Как сменить оформление'],
+    ['set-guide', 'Как повторить подсказки'],
+  ]
+  const launch = () => page.locator('.pill__open', { hasText: 'С чего начать' }).click()
+  const dialog = page.getByRole('dialog')
+  const check = async i => {
+    const [target, title] = steps[i]
+    await dialog.getByRole('heading', { name: title, exact: true }).waitFor()
+    // A heading alone doesn't prove the intended button was actually highlighted.
+    await page.waitForFunction(target => {
+      const el = document.querySelector('[data-tour="' + target + '"]')
+      const r = el?.getBoundingClientRect()
+      const frame = document.querySelector('.tour__hole')?.getBoundingClientRect()
+      const card = document.querySelector('.tour__card')
+      return el?.closest('[inert]') && card?.scrollTop === 0 && frame && r && frame.height > 15 &&
+        Math.abs(Math.max(0, r.top - 6) - frame.top) < 2 &&
+        r.right > frame.left && r.left < frame.right && r.bottom > frame.top && r.top < frame.bottom
+    }, target)
+    assert.equal(await dialog.locator('.tour__of').innerText(), 'Шаг ' + (i + 1) + ' из ' + steps.length)
+    assert.equal(await dialog.evaluate(el => el.contains(document.activeElement) && el.scrollWidth <= el.clientWidth + 1), true)
+    const path = await page.locator('.app').getAttribute('data-nav')
+    assert.equal(path.split('/').at(-1), overview && !target.startsWith('set-') ? 'overview' : 'settings')
+  }
+  await launch()
+  await check(0)
+  await dialog.getByRole('button', { name: 'Дальше' }).click()
+  await check(1)
+  await dialog.getByRole('button', { name: 'Назад' }).click()
+  for (let i = 0; i < steps.length; i++) {
+    await check(i)
+    await dialog.getByRole('button', { name: i + 1 === steps.length ? 'Готово' : 'Дальше' }).click()
+  }
+  await dialog.waitFor({ state: 'detached' })
+  await page.locator('[data-tour=set-guide] button').click()
+  await launch()
+  await check(0)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.orb-nav').evaluate(nav => !nav.closest('[inert]')), true)
+  await context.close()
+  console.log('ok Орбита ' + width + ' · ' + steps.length + ' подсказок · вперёд, назад, повтор, Escape')
 }
 
 try {
@@ -81,6 +151,9 @@ try {
     console.log(`ok ${mode}: launched basics tour shows the matching navigation guidance`)
     await context.close()
   }
+  await orbitTour(320, true, true)
+  await orbitTour(1280, true, false)
+  await orbitTour(390, false, false)
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

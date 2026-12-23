@@ -1,0 +1,111 @@
+:root[data-interface=orbit] {
+  --safe:max(9px,env(safe-area-inset-bottom));
+  --pad:5%;
+  --ease:cubic-bezier(.15,.72,.24,1);
+}
+.app[data-style=orbit] {font-variant-numeric:tabular-nums;line-height:1.4}
+.orb-bar svg,.orb-menu svg,.orb-nav svg {flex:none}
+.orb-person>* {min-width:0;max-width:100%}
+:root[data-interface=orbit] .app.app--concept{max-width:1220px;padding-inline:0;margin-inline:auto;min-width:0}
+:root[data-interface=orbit] .orb-bar,.orb-nav,.orb-person,.orb-sections,.orb-dtop{display:flex;align-items:center}
+.orb-bar{position:sticky;top:0;z-index:25;min-height:68px;gap:4px;padding:max(8px,env(safe-area-inset-top)) 12px 8px;
+  background:color-mix(in srgb,var(--paper) 94%,transparent);backdrop-filter:blur(16px);border-bottom:1px solid var(--line)}
+.orb-person{flex:1;min-width:0;padding-right:2px}
+:root[data-interface=orbit] .orb-person .personbar{width:auto;min-width:0;margin:0;max-width:100%;padding:0;background:transparent}
+:root[data-interface=orbit] .orb-person .filterbtn--context,:root[data-interface=orbit] .orb-person .concept-tools__person{font:625 1rem/1.16 var(--font);min-height:48px;display:inline-flex;align-items:center;gap:5px;padding:4px;border:0;color:var(--ink);background:transparent;overflow-wrap:anywhere;max-width:100%}
+.orb-person .filterbtn::before,.orb-person .concept-tools__person::before{content:'';flex:none;width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--tint);margin:0 7px 0 3px}
+.orb-bar button:not(.btn,.filterbtn),.orb-nav button,.orb-sections button,.orb-menu button,.orb-link,:root[data-interface=orbit] .orb-plain{
+  font:inherit;line-height:1.2;background:none;color:inherit;min-height:48px;min-width:48px;display:inline-flex;
+  align-items:center;justify-content:center;gap:8px;cursor:pointer;border:none;padding:0;overflow-wrap:anywhere
+}
+.orb-plain,.orb-bell{position:relative;border-radius:50%}
+.orb-bell i{position:absolute;height:10px;width:10px;background:var(--coral);border-radius:50%;right:9px;top:8px;outline:2px solid var(--paper)}
+.orb-bar button.orb-brand:not(.btn,.filterbtn){font-size:1.38rem;letter-spacing:-.03em;font-weight:650;margin-right:8px}
+.orb-brand svg,.orb-link,.orb-menu button>svg:first-child{color:var(--accent)}
+.orb-nav{justify-content:space-evenly;gap:2px;z-index:24}
+.orb-nav button,.orb-bar .orb-nav button:not(.btn){color:var(--muted);font-size:.94rem;font-weight:540;border-radius:16px;padding:0 12px}
+.orb-nav button[aria-current],.orb-bar .orb-nav button[aria-current]:not(.btn),.orb-sections button[aria-current]{background:var(--tint);color:var(--accent);font-weight:650}
+.orb-scenery{position:relative;isolation:isolate;overflow:hidden;padding:18px 16px 10px;margin-bottom:10px}
+.orb-scenery h1{font:610 clamp(1.7rem,4vw,2.4rem)/1.12 var(--font);letter-spacing:-.028em;overflow-wrap:anywhere;margin:0;max-width:79%;text-wrap:balance}
+.orb-range{position:absolute;inset:0 0 0 auto;width:min(78%,540px);overflow:hidden;pointer-events:none;z-index:-1;background:linear-gradient(180deg,var(--high) 0%,var(--mid) 48%,var(--low) 96%);mask-image:linear-gradient(100deg, transparent 4%,#000 85%)}
+.orb-range .horizon,.orb-range .stars{position:absolute;inset:0;width:100%;height:100%}
+.orb-range .stars i{position:absolute;width:2px;height:2px;background:white;border-radius:50%}
+.orb-range::after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,var(--paper),transparent 25%,transparent 62%,var(--paper))}
+.orb-sections{flex-wrap:wrap;gap:3px;margin-top:12px;width:fit-content;background:var(--panel);border-radius:18px;padding:3px;border:1px solid var(--line);max-width:100%}
+.orb-sections button{padding:4px 12px;font-size:.95rem;font-weight:580;border-radius:14px;flex:auto}
+.orbit-body{max-width:1060px;margin:auto;padding:0 clamp(12px,3vw,26px) 25px;min-width:0}
+.orbit-body[data-page=overview]{padding-inline:0;max-width:1140px}
+.orbit-body[data-page=overview]>:not(.orbit-home,.orbit-surface){margin-inline:4%}
+.orbit-body[data-page=settings],.orbit-body[data-page=notifications],.orbit-body[data-page=guide],.orbit-body[data-page=sync],.orbit-body[data-page=intake]{max-width:830px}
+:root[data-interface=orbit] .card:not(.intake--concept){border-radius:var(--radius);box-shadow:0 4px 12px color-mix(in srgb,var(--lift) 16%,transparent)}
+:root[data-interface=orbit] .card__head h2,:root[data-interface=orbit] .intake__head h2{font:630 1.18rem/1.28 var(--font);letter-spacing:-.015em}
+:root[data-interface=orbit] .app .btn{min-height:48px;border-radius:15px;font-weight:580}
+:root[data-interface=orbit] .btn.btn--primary:not(:disabled){background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:650}
+:root[data-interface=orbit] .orb-dialog,.orb-dialog{position:fixed;inset:auto 0 0;box-sizing:border-box;margin:0 auto;width:min(100%,520px);max-width:100%;max-height:min(89dvh,920px);padding:0 20px max(24px,env(safe-area-inset-bottom));border:1px solid var(--line);border-radius:26px 26px 0 0;background:var(--panel);color:var(--ink);font:1rem/1.42 var(--font);overscroll-behavior:contain}
+.orb-dialog::backdrop{background:#070c23a6;backdrop-filter:blur(5px)}
+.orb-dialog[open]{animation:orb-enter .25s var(--ease)}
+.orb-dtop{justify-content:space-between;gap:10px;position:sticky;top:0;background:var(--panel);z-index:3;min-height:72px;margin-bottom:9px;border-bottom:1px solid var(--line)}
+.orb-dtop h2{font-size:1.32rem;outline:none}
+.orb-dialog p,.orb-dialog h3{margin:12px 0}
+.orb-caption,.orb-menu small{color:var(--muted);font-size:.91rem}
+.orb-menu{display:grid;grid-template-columns:1fr}
+.orb-menu button{width:100%;justify-content:flex-start;gap:14px;text-align:left;border-bottom:1px solid var(--line);min-height:57px;padding:12px 4px;font-weight:580}
+.orb-menu button>svg:last-child:not(:first-child){color:var(--muted);margin-left:auto}
+.orb-menu button small{display:block;font-weight:430;line-height:1.35;margin-top:4px}
+.orb-link{color:var(--accent);font-weight:620}
+@keyframes orb-enter{from{opacity:.15;translate:0 14px}}
+@media(prefers-reduced-motion:reduce){:root[data-interface=orbit] .orb-dialog[open]{animation:none}}
+@media(hover:hover){
+  .orb-menu button:hover,.orb-nav button:hover,.orb-bar .orb-plain:hover,.orb-sections button:hover{background:var(--hover)}
+}
+@media(min-width:940px){
+  .orb-bar{min-height:79px;gap:6px}
+  .orb-person{justify-content:flex-end;max-width:245px;margin-left:auto}
+  .orb-scenery{max-width:1090px;margin:6px auto 16px;padding:26px 30px 16px}
+  .orb-scenery:has(.orb-sections){display:flex;align-items:center;gap:25px;min-height:118px}
+  .orb-sections{margin-top:0}
+  :root[data-interface=orbit] .orb-dialog{inset:0;margin:auto;border-radius:26px;max-height:85dvh;padding-inline:26px}
+  :root[data-interface=orbit] .orb-map{width:min(86vw,900px)}
+  .orb-map .orb-menu{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}
+  .orb-map .orb-quick{grid-template-columns:repeat(3,minmax(0,1fr))}
+
+  :root[data-interface=orbit] .card:not(.intake--concept){padding:clamp(18px,2vw,26px)}
+}
+@media(min-width:940px) and (max-width:1160px){
+  .orb-bar .orb-nav button:not(.btn){padding:0 8px;flex-direction:column;gap:4px;font-size:.85rem}
+  .orb-bar button.orb-brand:not(.btn,.filterbtn){font-size:0;gap:0;margin:0}
+}
+@media(max-width:939px){
+  .orb-nav{position:fixed;bottom:0;left:0;right:0;background:var(--panel);border-top:1px solid var(--line);padding:7px 4px max(8px,env(safe-area-inset-bottom))}
+  .orb-nav button{flex:1 1 0;flex-direction:column;gap:4px;padding:6px 1px;font-size:clamp(.73rem,3.3vw,.88rem);font-weight:560}
+  .orb-nav button[aria-current]{background:none}
+  .orb-nav button[aria-current] svg{background:var(--tint);width:48px;height:28px;padding:2px 10px;border-radius:18px;margin-block:-2.5px}
+}
+@media(max-width:480px){
+  .orb-bar{gap:0;padding-inline:6px}
+  .orb-sections{width:100%;gap:1px}
+  .orb-sections button{padding:4px 5px;font-size:.9rem}
+  .orb-scenery{padding:14px 12px 4px}
+  .orb-range{width:60%}
+  .orb-scenery h1{font-size:1.65rem;max-width:74%}
+}
+@media(max-width:370px){
+  :root[data-interface=orbit] .orb-person .filterbtn--context{font-size:.92rem}
+  :root[data-interface=orbit] .orb-dialog{padding-inline:14px}
+}
+@media (min-width:940px) {
+  .orb-bar .orb-nav {min-width:0;flex-wrap:wrap}
+  .orb-bar .orb-person {min-width:min(16vw,170px)}
+}
+@media (max-width:939px) {
+  .orb-nav button span {max-width:100%;overflow-wrap:anywhere}
+}
+@media print {
+  .orbit-body {max-width:none;padding:0}
+}
+@media (max-width:355px) {
+  .orb-nav button {font-size:clamp(12.5px,4.35vw,15px);padding-inline:0}
+}
+:root[data-interface=orbit] .orbit-body :is(button,input,select,textarea,summary,a,[tabindex]) {
+  scroll-margin-block:calc(var(--concept-header-height,72px) + 10px) calc(var(--bottom-tabs-height,72px) + 10px)
+}

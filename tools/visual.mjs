@@ -68,6 +68,7 @@ export const SCREENS = [
   { name: 'Настройки — пароль копии', tool: 'Настройки', open: 'Копии и восстановление', check: 'Закрыть копию паролем' },
   { name: 'Настройки — для таблиц', tool: 'Настройки', open: 'Копии и восстановление', expand: 'Для таблиц' },
   { name: 'Настройки — аптеки', tool: 'Настройки', open: 'Аптеки' },
+  { name: 'Настройки — связь с компьютером', tool: 'Настройки', open: 'Связь с компьютером' },
   { name: 'Настройки — семья', tool: 'Настройки', open: 'Семейный обмен' },
   { name: 'Настройки — о приложении', tool: 'Настройки', open: 'Версия и обновления' },
   // История версий свёрнута по умолчанию — иначе в снимок попадает одна строка.
@@ -314,7 +315,7 @@ export async function seed(page, frozen) {
 
 /** Ждём, пока React отрисует: без этого снимок ловит «Загрузка…». */
 export const settle = async (page) => {
-  await page.waitForSelector('nav.tabs', { timeout: 15_000 })
+  await page.waitForSelector('nav.tabs, nav.orb-nav', { timeout: 15_000 })
   await page.waitForTimeout(400)
 }
 
@@ -435,6 +436,11 @@ export async function go(page, screen) {
 
 /** Uses actual navigation controls for the shared route projection. */
 export async function goConceptRoute(page, route) {
+  if (await page.locator('nav.orb-nav').count()) {
+    await page.locator('nav.orb-nav [data-group=more]').click()
+    await page.locator('.orb-map[open] [data-route="' + route + '"]').click()
+    return
+  }
   const groups = { overview:'today', intake:'today', bp:'diary', glucose:'diary', labs:'diary', cabinet:'cabinet', report:'reports', memo:'reports', settings:'more', sync:'more', guide:'more', notifications:'more' }
   const groupButton = page.locator('nav.concept-navigation [data-group="' + groups[route] + '"]')
   if (await groupButton.isVisible()) {

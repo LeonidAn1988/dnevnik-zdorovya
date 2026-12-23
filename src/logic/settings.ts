@@ -82,7 +82,7 @@ export function displayPresetPatch(key: DisplayPreset): DisplaySettings {
 
 
 /** Подэкраны настроек. Порядок тот же, что в корне: частое выше редкого. */
-export const SUBSCREENS = ['display', 'people', 'targets', 'pharmacies', 'reminders', 'backup', 'family', 'guide', 'about'] as const
+export const SUBSCREENS = ['display', 'people', 'targets', 'pharmacies', 'reminders', 'backup', 'family', 'online', 'guide', 'about'] as const
 export type Subscreen = (typeof SUBSCREENS)[number]
 
 export const SUBSCREEN_TITLE: Record<Subscreen, string> = {
@@ -93,6 +93,7 @@ export const SUBSCREEN_TITLE: Record<Subscreen, string> = {
   reminders: 'Напоминания',
   backup: 'Копии и восстановление',
   family: 'Семейный обмен',
+  online: 'Связь с компьютером',
   guide: 'Как пользоваться',
   about: 'Версия и обновления',
 }

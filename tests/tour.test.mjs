@@ -87,6 +87,24 @@ export function run() {
   const сСемьёй = семья.find((к) => к.key === 'basics')
   check('в семье шаг про выбор человека появляется', сСемьёй.steps.some((ш) => ш.target === 'person'))
 
+  const орбита = { ...базовые, people: [{ id: 'a' }, { id: 'b' }], interfaceStyle: 'orbit' }
+  const оформление = { reminders: false, concept: true }
+  const наКруге = tours(орбита, оформление)
+  const шаги = tourByKey('basics', орбита, оформление).steps
+  check('подсказки Орбиты ведут от круга к делу, профилю, разделам и смене оформления',
+    шаги.map(шаг => шаг.target).join(' ') === 'orbit orbit-action person concept-navigation set-display set-guide')
+  check('в Орбите курсы короткие и без несуществующих кнопок',
+    наКруге.every(курс => курс.steps.length > 0 && курс.steps.length <= 6 &&
+      курс.steps.every(шаг => !['set-reminders', 'tools', 'restock', 'tabs'].includes(шаг.target))))
+  const безКруга = tours({ ...орбита, sections: { ...орбита.sections, overview: false } }, оформление)
+  check('при скрытом обзоре в Орбите остаются подсказки по разделам без переходов на круг',
+    безКруга.find(курс => курс.key === 'basics').steps.some(шаг => шаг.target === 'concept-navigation') &&
+    безКруга.every(курс => курс.steps.every(шаг => шаг.tab !== 'overview' && !шаг.target.startsWith('orbit'))))
+  for (const interfaceStyle of ['journal', 'rhythm', 'clear']) {
+    check('прежний курс без круга для ' + interfaceStyle,
+      tours({ ...базовые, interfaceStyle }, оформление).every(курс => курс.steps.every(шаг => !шаг.target.startsWith('orbit'))))
+  }
+
   const безНапоминаний = tours(базовые, { reminders: false })
   check(
     'без напоминаний шага про них нет',
@@ -124,7 +142,7 @@ export function run() {
     const якоря = якоряИзРазметки()
     const все = tours({ ...базовые, people: [{ id: 'a' }, { id: 'b' }] }, { reminders: true })
     const conceptTours = tours({ ...базовые, people: [{ id: 'a' }, { id: 'b' }] }, { reminders: true, concept: true })
-    const цели = new Set([...все, ...conceptTours].flatMap((к) => к.steps.map((ш) => ш.target)))
+    const цели = new Set([...все, ...conceptTours, ...наКруге].flatMap((к) => к.steps.map((ш) => ш.target)))
 
     check('якоря в разметке вообще нашлись', якоря.size > 5, `найдено ${якоря.size}`)
 

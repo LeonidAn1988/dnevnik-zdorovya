@@ -56,6 +56,8 @@ export interface TourContext {
   concept?: boolean
 }
 
+type TourSettings = Pick<Settings, 'sections' | 'trackGlucose' | 'people' | 'interfaceStyle'>
+
 const УСТРОЙСТВО: Tour = {
   key: 'basics',
   title: 'С чего начать',
@@ -97,6 +99,52 @@ const УСТРОЙСТВО: Tour = {
       text: 'Эта кнопка есть на любом экране. В ней — все подсказки, и пройти их можно сколько угодно раз: про давление, про лекарства и про то, где что настроить.',
     },
   ],
+}
+
+function началоОрбиты(сегодня: boolean): Tour {
+  return {
+    key: 'basics',
+    title: 'С чего начать',
+    hint: сегодня ? 'круг суток, выбор дела и разделы' : 'разделы и оформление',
+    steps: [
+      {
+        tab: 'overview',
+        target: 'orbit',
+        title: 'Круг суток',
+        text: 'Слева 6 утра, вверху полдень, справа 6 вечера. Значки показывают дела по расписанию. Нажмите на группу близких значков, чтобы выбрать один.',
+      },
+      {
+        tab: 'overview',
+        target: 'orbit-action',
+        title: 'Выбранное дело',
+        text: 'Под кругом меняется действие. Перед отметкой проверьте время и имя. Если дел несколько, откройте их список. В подсказках ничего не записывается.',
+      },
+      {
+        tab: сегодня ? 'overview' : 'settings',
+        target: 'person',
+        title: 'Чей это дневник',
+        text: 'Перед записью выберите имя человека. У каждого своё расписание и свои измерения.',
+      },
+      {
+        tab: сегодня ? 'overview' : 'settings',
+        target: 'concept-navigation',
+        title: 'Разделы дневника',
+        text: 'Кнопка «Ещё» открывает все разделы, в том числе настройки, приборы и справку.',
+      },
+      {
+        tab: 'settings',
+        target: 'set-display',
+        title: 'Как сменить оформление',
+        text: 'Выберите оформление и нажмите «Применить оформление». Размер текста и тему можно настроить отдельно.',
+      },
+      {
+        tab: 'settings',
+        target: 'set-guide',
+        title: 'Как повторить подсказки',
+        text: 'В «Как пользоваться» можно ещё раз пройти этот курс или выбрать другой.',
+      },
+    ],
+  }
 }
 
 const ДАВЛЕНИЕ: Tour = {
@@ -233,11 +281,12 @@ const НАСТРОЙКИ: Tour = {
  * который на середине окажется пустым.
  */
 export function tours(
-  settings: Pick<Settings, 'sections' | 'trackGlucose' | 'people'>,
+  settings: TourSettings,
   context: TourContext = { reminders: true },
 ): Tour[] {
   const разделы = new Set<string>(visibleSections(settings))
-  const список = [УСТРОЙСТВО]
+  const орбита = settings.interfaceStyle === 'orbit'
+  const список = [орбита ? началоОрбиты(разделы.has('overview')) : УСТРОЙСТВО]
   if (разделы.has('bp')) список.push(ДАВЛЕНИЕ)
   if (разделы.has('cabinet') || разделы.has('intake')) список.push(ЛЕКАРСТВА)
   список.push(НАСТРОЙКИ)
@@ -247,12 +296,18 @@ export function tours(
       ...курс,
       steps: курс.steps.filter((шаг) => {
         if (шаг.target === 'set-reminders' && !context.reminders) return false
+        // На «Сегодня» в Орбите есть сводка об остатках. Список покупок
+        // открывается через «Купить» в аптечке (шаг cab-sections).
+        if (орбита && шаг.target === 'restock') return false
         // Кнопки выбора человека при одном человеке нет вовсе — и рассказывать
         // про неё нечего.
         if (шаг.target === 'person' && (settings.people?.length ?? 0) <= 1) return false
         if (шаг.tab && ['bp', 'cabinet', 'intake', 'overview', 'glucose'].includes(шаг.tab)) return разделы.has(шаг.tab)
         return true
       }).map((шаг) => {
+        if (орбита && шаг.target === 'bp-period') {
+          return { ...шаг, text: 'Выберите период, чтобы посмотреть измерения давления по датам и средние значения.' }
+        }
         if (context.concept && (шаг.target === 'tools' || шаг.target === 'tool-guide')) {
           return { ...шаг, target: 'concept-navigation', title: 'Раздел «Ещё»',
             text: 'В меню откройте «Ещё», а при очень крупном тексте — «Разделы». Здесь прибор, уведомления, настройки и справка. Отчёты доступны отдельно.' }
@@ -281,7 +336,7 @@ export function tours(
 /** Курс по ключу — с теми же отсевами, что и в списке. */
 export function tourByKey(
   key: string,
-  settings: Pick<Settings, 'sections' | 'trackGlucose' | 'people'>,
+  settings: TourSettings,
   context?: TourContext,
 ): Tour | null {
   return tours(settings, context).find((курс) => курс.key === key) ?? null

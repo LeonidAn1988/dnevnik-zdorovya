@@ -17,7 +17,7 @@
  * проверяются тестами без браузера, и разойтись двум их копиям негде.
  */
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { LabTest, Measurement, Regimen, Settings as SettingsData } from '../types'
 import type { Dosing } from '../logic/regimen'
 import { Reminders } from './Reminders'
@@ -407,6 +407,8 @@ export function Settings({
   onClearAll,
   backup,
   family,
+  online,
+  onlineActive,
   screen,
   person,
   onOpen,
@@ -437,6 +439,8 @@ export function Settings({
   backup: BackupStatus
   /** Семейный обмен: список телефонов и что принесло последнее чтение. */
   family: FamilySyncStatus
+  online?: ReactNode
+  onlineActive?: boolean
   /**
    * Какой подэкран открыт. Приходит снаружи, из стека экранов приложения: на
    * подэкран ведут и глубокие ссылки с «Обзора», где эти настройки ещё не
@@ -535,6 +539,8 @@ export function Settings({
     )
   }
 
+  if (screen === 'online') return <><BackBar onBack={onBack} />{online}</>
+
   if (screen === 'family') {
     return (
       <FamilyScreen
@@ -616,6 +622,9 @@ export function Settings({
             mark={attentionAt(attention, 'backup')?.title}
             onOpen={() => onOpen('backup')}
           />
+          {online && <NavRow title={SUBSCREEN_TITLE.online}
+            value={onlineActive ? 'Управление подключением' : 'Показания с телефона за последние сутки'}
+            onOpen={() => onOpen('online')} />}
           <NavRow
             title={SUBSCREEN_TITLE.family}
             value={describeFamily(family.sources.length, family.supported, backup.target !== null, family.cloud.connected, family.cloud.canRead)}

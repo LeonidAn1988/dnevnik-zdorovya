@@ -286,13 +286,18 @@ function SeriesReport({ person, profileName, series, revision }: {
   )
 }
 
-export function CgmArchive({ person, profileName }: { person: Person; profileName: string }) {
+export function CgmArchive({ person, profileName, showArchive = false }: { person: Person; profileName: string; showArchive?: boolean }) {
   const seriesId = useId()
   const timeZone = localZone()
   const date = useMemo(() => reportClock(timeZone).date, [timeZone])
   const [revision, setRevision] = useState(0)
   const [list, setList] = useState<{ revision: number; series: CgmSeriesInfo[] | null } | null>(null)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(showArchive)
+  useEffect(() => {
+    if (!showArchive) return
+    const frame = requestAnimationFrame(() => document.getElementById(seriesId + '-archive')?.scrollIntoView({ block: 'center' }))
+    return () => cancelAnimationFrame(frame)
+  }, [seriesId, showArchive])
   const [selected, setSelected] = useState<string | null>(null)
   const current = list?.revision === revision ? list : null
   const series = current?.series
@@ -316,7 +321,7 @@ export function CgmArchive({ person, profileName }: { person: Person; profileNam
           setOpen(next)
           if (next && !open) reload()
         }}>
-        <summary>Архив датчика · график и выгрузка</summary>
+        <summary id={seriesId + '-archive'}>Архив датчика · график и выгрузка</summary>
         {open && <section className="card stack" aria-label="Архив датчика">
           {!current && <p role="status">Читаю список датчиков…</p>}
           {current && !series && <p role="alert">Не удалось прочитать список датчиков. Повторите открытие архива.</p>}

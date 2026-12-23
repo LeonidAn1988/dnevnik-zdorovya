@@ -5,7 +5,7 @@ const MINUTE_MS = 60_000
 const DAY_MS = 24 * 60 * MINUTE_MS
 
 /** NIH, Diabetes in America, Appendix 1, glucose conversion table. */
-const MMOL_PER_MG_DL = 0.0555
+export const MMOL_PER_MG_DL = 0.0555
 
 export type CgmCadenceMinutes = 1 | 5
 export type CgmZone = 'veryLow' | 'low' | 'inRange' | 'high' | 'veryHigh'

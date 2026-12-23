@@ -114,7 +114,45 @@
     --appearance-dark-disabledSurface: #2D3A3A;
     --appearance-dark-disabledText: #B6C7C4;
   }
-  :root:is([data-interface='journal'], [data-interface='rhythm'], [data-interface='clear']) {
+  :root[data-interface='orbit'] {
+    --appearance-page-light: #FFFAF1;
+    --appearance-page-dark: #10132B;
+    --appearance-light-canvas: #FFFAF1;
+    --appearance-light-surface: #FFFDF9;
+    --appearance-light-raised: #FFFFFF;
+    --appearance-light-text: #232942;
+    --appearance-light-secondary: #555C71;
+    --appearance-light-primary: #116B61;
+    --appearance-light-primaryHover: #10554E;
+    --appearance-light-primaryPressed: #0B4841;
+    --appearance-light-onPrimary: #FFFFFF;
+    --appearance-light-accent: #116B61;
+    --appearance-light-selected: #DEEFE6;
+    --appearance-light-controlBorder: #808493;
+    --appearance-light-divider: #DED9CC;
+    --appearance-light-focus: #116B61;
+    --appearance-light-highlight: #DEEFE6;
+    --appearance-light-disabledSurface: #F8F6EF;
+    --appearance-light-disabledText: #555C71;
+    --appearance-dark-canvas: #10132B;
+    --appearance-dark-surface: #1A203E;
+    --appearance-dark-raised: #232A4A;
+    --appearance-dark-text: #FAF8FF;
+    --appearance-dark-secondary: #B9C5DF;
+    --appearance-dark-primary: #9BF0D9;
+    --appearance-dark-primaryHover: #80DBC2;
+    --appearance-dark-primaryPressed: #69C6AF;
+    --appearance-dark-onPrimary: #082C32;
+    --appearance-dark-accent: #9BF0D9;
+    --appearance-dark-selected: #203E49;
+    --appearance-dark-controlBorder: #838CAE;
+    --appearance-dark-divider: #393F60;
+    --appearance-dark-focus: #9BF0D9;
+    --appearance-dark-highlight: #203E49;
+    --appearance-dark-disabledSurface: #121933;
+    --appearance-dark-disabledText: #B9C5DF;
+  }
+  :root:is([data-interface='journal'], [data-interface='rhythm'], [data-interface='clear'], [data-interface='orbit']) {
     --page: var(--appearance-light-canvas);
     --surface: var(--appearance-light-surface);
     --field: var(--appearance-light-surface);
@@ -145,8 +183,30 @@
     --critical-text: #A52B32;
     color-scheme: light;
   }
+  :root[data-interface='orbit'] {
+    --paper: var(--page);
+    --panel: var(--surface);
+    --line: var(--border);
+    --muted: var(--text-secondary);
+    --ink: var(--text-primary);
+    --on-accent: var(--accent-ink);
+    --tint: var(--accent-quiet);
+    --raised: var(--appearance-raised);
+    --edge: var(--border-strong);
+    --entry: var(--appearance-disabled);
+    --field: var(--entry);
+    --deep: var(--accent-hover);
+    --warning-text: var(--warning);
+    --canvas: #EAE5DA;
+    --warm: #994321;
+    --coral: #AC452A;
+    --sky: #2B5B95;
+    --sun: #945023;
+    --warning: #893C24;
+    --lift: #40271724;
+  }
   @media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]):is([data-interface='journal'], [data-interface='rhythm'], [data-interface='clear']) {
+  :root:not([data-theme=light]):is([data-interface='journal'], [data-interface='rhythm'], [data-interface='clear'], [data-interface='orbit']) {
     --page: var(--appearance-dark-canvas);
     --surface: var(--appearance-dark-surface);
     --field: var(--appearance-dark-surface);
@@ -180,8 +240,30 @@
     --series-bpm: #79D9CA;
     color-scheme: dark;
   }
+  :root:not([data-theme=light])[data-interface='orbit'] {
+    --paper: var(--page);
+    --panel: var(--surface);
+    --line: var(--border);
+    --muted: var(--text-secondary);
+    --ink: var(--text-primary);
+    --on-accent: var(--accent-ink);
+    --tint: var(--accent-quiet);
+    --raised: var(--appearance-raised);
+    --edge: var(--border-strong);
+    --entry: var(--appearance-disabled);
+    --field: var(--entry);
+    --deep: var(--accent-hover);
+    --warning-text: var(--warning);
+    --canvas: #0B0E22;
+    --warm: #FFC09C;
+    --coral: #FFB19B;
+    --sky: #A5C9FF;
+    --sun: #FFD598;
+    --warning: #FFD393;
+    --lift: #04081675;
   }
-  :root[data-theme=dark]:is([data-interface='journal'], [data-interface='rhythm'], [data-interface='clear']) {
+  }
+  :root[data-theme=dark]:is([data-interface='journal'], [data-interface='rhythm'], [data-interface='clear'], [data-interface='orbit']) {
     --page: var(--appearance-dark-canvas);
     --surface: var(--appearance-dark-surface);
     --field: var(--appearance-dark-surface);
@@ -214,6 +296,28 @@
     --series-dia: #F1C67A;
     --series-bpm: #79D9CA;
     color-scheme: dark;
+  }
+  :root[data-theme=dark][data-interface='orbit'] {
+    --paper: var(--page);
+    --panel: var(--surface);
+    --line: var(--border);
+    --muted: var(--text-secondary);
+    --ink: var(--text-primary);
+    --on-accent: var(--accent-ink);
+    --tint: var(--accent-quiet);
+    --raised: var(--appearance-raised);
+    --edge: var(--border-strong);
+    --entry: var(--appearance-disabled);
+    --field: var(--entry);
+    --deep: var(--accent-hover);
+    --warning-text: var(--warning);
+    --canvas: #0B0E22;
+    --warm: #FFC09C;
+    --coral: #FFB19B;
+    --sky: #A5C9FF;
+    --sun: #FFD598;
+    --warning: #FFD393;
+    --lift: #04081675;
   }
 }
 .appearance-preview[data-style='journal'] {
@@ -257,6 +361,20 @@
   --preview-dark-secondary: #B6C7C4;
   --preview-selected: #DCEFEB;
   --preview-dark-selected: #24433F;
+}
+.appearance-preview[data-style='orbit'] {
+  --preview-canvas: #FFFAF1;
+  --preview-dark-canvas: #10132B;
+  --preview-text: #232942;
+  --preview-dark-text: #FAF8FF;
+  --preview-primary: #116B61;
+  --preview-dark-primary: #9BF0D9;
+  --preview-onPrimary: #FFFFFF;
+  --preview-dark-onPrimary: #082C32;
+  --preview-secondary: #555C71;
+  --preview-dark-secondary: #B9C5DF;
+  --preview-selected: #DEEFE6;
+  --preview-dark-selected: #203E49;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .appearance-preview {
   --preview-canvas: var(--preview-dark-canvas);

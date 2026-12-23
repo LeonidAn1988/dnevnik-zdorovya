@@ -40,8 +40,8 @@ export function useMeasurementNavigation(
     window.scrollTo({ top: saved.top, behavior: 'instant' })
     action.focus({ preventScroll: true })
     const bounds = action.getBoundingClientRect()
-    const header = document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0
-    const nav = document.querySelector('nav.tabs')?.getBoundingClientRect()
+    const header = document.querySelector('.topbar, .orb-bar')?.getBoundingClientRect().bottom ?? 0
+    const nav = document.querySelector('nav.tabs, .app > div > nav.orb-nav')?.getBoundingClientRect()
     const bottom = nav && nav.top > 0 && nav.width > nav.height ? nav.top : innerHeight
     if (bounds.top < header || bounds.bottom > bottom) action.scrollIntoView({ block: 'center', behavior: 'instant' })
   }, [tab, owner, quick])

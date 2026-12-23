@@ -1,6 +1,11 @@
+import { invalidateOnlineIdentity, useOnline } from './online/useOnline'
+import { OnlinePanel, OnlineSummary } from './ui/OnlinePanel'
+import { MMOL_PER_MG_DL } from './cgm/metrics'
+import { OrbitBar } from './ui/OrbitBar'
+import { OrbitHome } from './orbit/Home'
 import { useMeasurementNavigation } from './ui/useMeasurementNavigation'
 import { momentOf } from './logic/days'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { reminderPeopleOf } from './logic/reminderAudience'
 import { isConceptStyle } from './logic/appearance'
 import { defaultRoute, groupOf, type DestinationGroup } from './logic/destinations'
@@ -295,6 +300,8 @@ export default function App() {
   const openedByReminder = useRef(false)
   /** День из напоминания: экран приёма обязан открыться именно на нём. */
   const [reminderDay, setReminderDay] = useState<number | null>(null)
+  const [identityRevision, setIdentityRevision] = useState(0)
+  const [archiveRequest, setArchiveRequest] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const showOnboarding = ready && !settings.onboarded && measurements.length === 0 && medicines.length === 0
   /** Хранилище не ответило. Молчать нельзя: экран «Загрузка…» висел бы вечно. */
@@ -320,6 +327,7 @@ export default function App() {
    */
   const инструмент = [...stack].reverse().find((node) => node.kind === 'sub' && ИНСТРУМЕНТЫ.has(node.sub))
   const tab = ((инструмент && инструмент.kind === 'sub' ? инструмент.sub : tabOf(stack)) || 'overview') as TabKey
+  const orbit = settings.interfaceStyle === 'orbit'
   const concept = isConceptStyle(settings.interfaceStyle)
   const conceptRef = useRef(concept)
   conceptRef.current = concept
@@ -771,6 +779,8 @@ export default function App() {
     async (incoming: ImportResult) => {
       const before = settingsRef.current
       const restored = await platform().storage.restoreBackup(incoming, before)
+      invalidateOnlineIdentity()
+      setIdentityRevision(value => value + 1)
       // Commit is confirmed. Update the UI together; no second settings write.
       setMeasurements(restored.measurements)
       setMedicines(restored.medicines)
@@ -852,7 +862,10 @@ export default function App() {
   /** Удаляем только пустой профиль; записи никогда не меняют владельца автоматически. */
   const handleDeletePerson = useCallback(
     async (who: string) => {
-      setSettings(await deletePerson(who, settingsRef.current))
+      const next = await deletePerson(who, settingsRef.current)
+      invalidateOnlineIdentity()
+      setIdentityRevision(value => value + 1)
+      setSettings(next)
     },
     [],
   )
@@ -1161,6 +1174,8 @@ export default function App() {
     // медленном телефоне это заметная пауза, и молчать про неё нельзя.
     setСлияние(true)
     try {
+      invalidateOnlineIdentity()
+      setIdentityRevision(value => value + 1)
       const nextSettings = await mergePeopleData({ loser, winner, dropMeasurements }, settingsRef.current)
       setSettings(nextSettings)
       try { await refresh(); await refreshMedicines() }
@@ -1486,6 +1501,13 @@ export default function App() {
   const latestBp = bpAll.length ? bpAll[bpAll.length - 1] : null
   const showGlucose = (settings.trackGlucose || glucoseAll.length > 0) && settings.sections.glucose
 
+  const online = useOnline({
+    owner: ready && !спроситьЧей && !showOnboarding && !слияние ? person?.id ?? null : null,
+    revision: identityRevision, records: mine, bp: settings.sections.bp, glucose: showGlucose, orbit,
+  })
+  const archivePoint = online.archive?.points[0]
+  useEffect(() => { if (tab !== 'glucose') setArchiveRequest(null) }, [tab, person?.id])
+
   /**
    * Видимые разделы нижней строки.
    *
@@ -1695,19 +1717,54 @@ export default function App() {
     </div>
   )
 
+  // Wait for IndexedDB before offering the inverse action. If another
+  // settings edit arrived during the write, apply only this link to it.
+  async function linkGlucoseTimer(timerId: string, linkedReadingId?: string) {
+    const owner = person?.id
+    const original = validGlucoseTimers.find(t => t.id === timerId && t.person === owner)
+    if (!original || !owner) throw new Error('Таймер недоступен')
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = settingsRef.current
+      const matches = (t: NonNullable<typeof original>) => t.id === timerId && t.person === owner &&
+        t.dueAt === original.dueAt && !t.cancelledAt && t.linkedReadingId === original.linkedReadingId
+      if (current.activePerson !== owner || !current.glucoseTimers?.some(matches)) break
+      const next = { ...current, glucoseTimers: current.glucoseTimers.map(t =>
+        matches(t) ? { ...t, linkedReadingId } : t) }
+      await saveSettings(next)
+      if (settingsRef.current !== current) continue
+      setSettings(prev => prev === current ? next : prev)
+      return
+    }
+    throw new Error('Таймер или профиль изменился')
+  }
+
+  const headerPerson = tab === 'cabinet'
+          ? stack.length === 1 ? <CabinetPersonFilter people={settings.people} selected={cabinetPersonId} onPick={setCabinetPerson} compact />
+            : <span className="concept-tools__person">{открытыйКурс ? (courseOwner ? distinctName(settings.people, courseOwner) : 'Курс приёма') : 'Общая аптечка'}</span>
+          : settings.people.length > 1
+            ? <PersonSwitch settings={settings} compact onChange={fields => updateSettings(prev => ({ ...prev, ...fields }))} />
+            : <span className="concept-tools__person">{person?.name || 'Я'}</span>
+  const Body = orbit ? 'div' : Fragment
+  const openSettingsPage = (sub: Subscreen) => setStack([...rootStack('settings'), { kind: 'sub', sub }])
+  const openDiaryRoute = (route: string) => {
+    if (route === 'intake' || route === 'overview') setReminderDay(null)
+    setTab(route as TabKey)
+  }
+  const cancelMeal = (id: string) => updateSettings(prev => ({ ...prev,
+    mealTimers: (prev.mealTimers ?? []).map(timer => timer.id === id ? { ...timer, cancelledAt: Date.now() } : timer),
+  }))
+
   return (
     // `data-nav` — путь по стеку экранов («settings/backup»). Нужен проверкам:
     // судить о том, куда попал человек, по тексту экрана нельзя — свёрнутое
     // содержимое остаётся в разметке.
     <div className={concept ? 'app app--concept' : 'app'} data-nav={pathOf(stack)} data-style={settings.interfaceStyle}>
-      {concept ? <ConceptHeader title={ROUTE_LABELS[tab] || 'Дневник здоровья'} route={tab}
+      {orbit ? <OrbitBar route={tab} routes={conceptRoutes} path={pathOf(stack)}
+        person={headerPerson} choice={settings.theme} unread={(settings.notificationHistory ?? []).filter(entry => !entry.readAt).length}
+        onTheme={theme => updateSettings(prev => ({ ...prev, theme }))}
+        onRoute={openDiaryRoute} onSection={openSettingsPage} /> : concept ? <ConceptHeader title={ROUTE_LABELS[tab] || 'Дневник здоровья'} route={tab}
         style={settings.interfaceStyle as 'journal' | 'rhythm' | 'clear'} nested={stack.length > 1}
-        person={tab === 'cabinet'
-          ? stack.length === 1 ? <CabinetPersonFilter people={settings.people} selected={cabinetPersonId} onPick={setCabinetPerson} compact />
-            : <span className="concept-tools__person">{открытыйКурс ? (courseOwner ? distinctName(settings.people, courseOwner) : 'Курс приёма') : 'Общая аптечка'}</span>
-          : settings.people.length > 1
-            ? <PersonSwitch settings={settings} compact onChange={fields => updateSettings(prev => ({ ...prev, ...fields }))} />
-            : <span className="concept-tools__person">{person?.name || 'Я'}</span>}
+        person={headerPerson}
         onSettings={() => setTab('settings')} /> : (
       <header className="topbar">
         <div className="topbar__title">
@@ -1733,7 +1790,8 @@ export default function App() {
       </header>
 
       )}
-      {concept && stack.length === 1 && (tab === 'overview' || tab === 'cabinet') && <ConceptPageHeading
+      <Body {...(orbit ? { className: 'orbit-body', 'data-page': tab } : {})}>
+      {concept && !orbit && stack.length === 1 && (tab === 'overview' || tab === 'cabinet') && <ConceptPageHeading
         title={ROUTE_LABELS[tab]} style={settings.interfaceStyle as 'journal' | 'rhythm' | 'clear'} now={минута}
         today={tab === 'overview'} onOpenDay={() => { setReminderDay(null); setTab('intake') }} />}
 
@@ -1755,7 +1813,7 @@ export default function App() {
         <div className="modern-person-context no-print">Дневник: <b>{profileName}</b></div>
       )}
 
-      {concept ? <ConceptNavigation route={tab} routes={conceptRoutes} onGroup={selectConceptGroup} onRoute={key => setTab(key as TabKey)} /> :
+      {orbit ? null : concept ? <ConceptNavigation route={tab} routes={conceptRoutes} onGroup={selectConceptGroup} onRoute={key => setTab(key as TabKey)} /> :
       <ModernNavigation placement="tabs" modern={settings.interfaceStyle === 'modern'}
         visibleTabs={visibleTabs} tools={TOOLS} activeKey={tab} personName={profileName}
         attention={navAttention} onSelect={key => {
@@ -1768,6 +1826,8 @@ export default function App() {
           длинных карточек и работает даже при выключенном «Обзоре». */}
       {stack.length === 1 && TABS.some(item => item.key === tab) && <UpdateNudge состояние={обновление} />}
       {saveBanner}
+      {online.link && stack.length === 1 && tab === visibleTabs[0].key &&
+        <OnlineSummary online={online} open={() => openSettingsPage('online')} />}
       {familyMergeNotice && <div className="card" role="alert">{familyMergeNotice}</div>}
       {courseSavedNotice && courseSavedNotice.person === settings.activePerson && (tab === 'overview' || tab === 'intake') && <div className="card course-saved" role="status">{courseSavedNotice.text}<button className="btn" onClick={() => setCourseSavedNotice(null)}>Понятно</button></div>}
       {stack.length === 1 && (tab === 'overview' || tab === 'intake') &&
@@ -2082,17 +2142,51 @@ export default function App() {
               onUpdate={handleUpdate}
             />
           </div>
-          {person && <CgmArchive key={`cgm:${person.id}`} person={person} profileName={profileName} />}
+          {person && <CgmArchive key={`cgm:${person.id}`} showArchive={archiveRequest === person.id} person={person} profileName={profileName} />}
         </div>
       )}
 
       {timerNotice && <div className="card" role="status">{timerNotice}<button className="btn" onClick={() => setTimerNotice(null)}>Понятно</button></div>}
       {(tab === 'overview' || tab === 'intake' || tab === 'glucose') && <>
         {(tab === 'overview' || (tab === 'intake' && timerHistoryFromReminder)) && notificationsOpen && <NotificationCenter people={settings.people} entries={settings.notificationHistory ?? []} onBack={() => { setNotificationsOpen(false); setTimerHistoryFromReminder(false) }} onRead={id => updateSettings(prev => ({...prev, notificationHistory: (prev.notificationHistory ?? []).map(e => e.id === id ? {...e, readAt: Date.now()} : e)}))} />}
-        {tab !== 'glucose' && <MealTimers timers={validTimers.filter(t => t.person === settings.activePerson)} onCancel={id => updateSettings(prev => ({...prev, mealTimers: (prev.mealTimers ?? []).map(t => t.id === id ? {...t, cancelledAt: Date.now()} : t)}))} />}
+        {tab !== 'glucose' && !(orbit && tab === 'overview') && <MealTimers timers={validTimers.filter(t => t.person === settings.activePerson)} onCancel={id => updateSettings(prev => ({...prev, mealTimers: (prev.mealTimers ?? []).map(t => t.id === id ? {...t, cancelledAt: Date.now()} : t)}))} />}
       </>}
 
-      {(tab === 'intake' || (tab === 'overview' && concept)) && (
+      {orbit && tab === 'overview' && person && (
+        <>
+          <OrbitHome key={person.id} person={person.id} name={profileName}
+            sections={{ ...settings.sections, glucose: showGlucose }} now={Date.now()}
+            sensor={archivePoint && showGlucose ? {
+              person: person.id, status: 'archive', measuredAt: archivePoint.ts,
+              mmol: archivePoint.value * (archivePoint.unit === 'mg/dL' ? MMOL_PER_MG_DL : 1),
+              onOpen: () => { setArchiveRequest(person.id); setTab('glucose') },
+            } : null}
+            medicines={myIntakes} readings={mine} plan={pressurePlan ?? undefined}
+            glucoseTimers={validGlucoseTimers.filter(t => t.person === person.id)}
+            mealTimers={validTimers.filter(t => t.person === person.id)}
+            onMeasure={(shortcut, timer) => {
+              if (shortcut === 'glucose' && timer) setGlucoseReminderHint(person.id)
+              openMeasurement(shortcut)
+            }}
+            onMark={(id, planned, undo) => handleMarkTaken(id, planned, undo, person.id)}
+            onLinkGlucose={linkGlucoseTimer}
+            onMealTimer={handleManualMealTimer} onCancelMeal={cancelMeal}
+            onOpen={openDiaryRoute}
+            onAddCourse={() => {
+              setCabinetPerson(person.id)
+              setStack([...rootStack('cabinet'), { kind: 'regimen', id: null, personId: person.id, returnTo: 'overview', guided: true }])
+            }} />
+          {settings.sections.bp && <LatestAlert latest={latestBp} />}
+          {settings.sections.cabinet && <ShortageCard stock={myStock} onOpen={() => { setCabinetPerson(person.id); setTab('cabinet') }} onPick={открытьКоробку} />}
+          <SilenceCard people={settings.people} measurements={measurements} medicines={regimens}
+            activePerson={settings.activePerson} enabled={family.sources.length > 0 || family.cloud.connected}
+            onPick={id => updateSettings(prev => ({ ...prev, activePerson: id }))} />
+          {!nudgeHidden.backup && <BackupNudge status={backup} onOpenSettings={() => openSettingsPage('backup')}
+            onDismiss={() => snoozeNudge('backup')} />}
+        </>
+      )}
+
+      {(tab === 'intake' || (tab === 'overview' && concept && !orbit)) && (
         <>
           <div className={concept && tab === 'overview' ? 'concept-today-grid' : undefined}>
           <div className={concept && tab === 'overview' ? 'concept-today-main' : undefined}>
@@ -2105,12 +2199,12 @@ export default function App() {
             }}
             mealTimers={validTimers}
             onMealTimer={handleManualMealTimer}
-            onCancelMealTimer={id => updateSettings(prev => ({...prev, mealTimers: (prev.mealTimers ?? []).map(timer => timer.id === id ? {...timer, cancelledAt: Date.now()} : timer)}))}
+            onCancelMealTimer={cancelMeal}
             onMark={(id, planned, undo) => handleMarkTaken(id, planned, Boolean(undo), settings.activePerson)}
             openPart={openIntakePart}
             onPartOpened={() => setOpenIntakePart(null)}
             modern={contemporary}
-            presentation={concept ? settings.interfaceStyle as 'journal' | 'rhythm' | 'clear' : undefined}
+            presentation={orbit ? 'clear' : concept ? settings.interfaceStyle as 'journal' | 'rhythm' | 'clear' : undefined}
             fullDay={tab === 'intake'}
             todayOnly={concept && tab === 'overview'}
             measurementTask={concept && tab === 'overview' && pressureToday && settings.sections.bp ? <ConceptMeasureTask today={pressureToday} onOpen={() => openMeasurement('scheduled')} /> : undefined}
@@ -2317,6 +2411,8 @@ export default function App() {
         <div ref={settingsRegion} tabIndex={-1} role="region"
           aria-label={открытыйЧеловек ? distinctName(settings.people, settings.people.find(p => p.id === открытыйЧеловек)) : подэкранНастроек ? SUBSCREEN_TITLE[подэкранНастроек] : 'Настройки'}>
         <Settings
+          online={<OnlinePanel key={person?.id} online={online} name={profileName} />}
+          onlineActive={!!online.link && !online.link.closing}
           settings={settings}
           attention={внимание}
           onChange={updateSettings}
@@ -2340,6 +2436,8 @@ export default function App() {
         />
         </div>
       )}
+
+      </Body>
 
       {/* Курс лежит поверх всего приложения и сам переключает разделы: он
           объясняет настоящие кнопки, а не картинки с ними. */}

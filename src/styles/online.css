@@ -1,0 +1,45 @@
+.online-panel { overflow-wrap:anywhere; }
+.online-panel input { display:block; width:100%; min-width:0; margin-top:6px; min-height:48px; }
+.online-summary {
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:6px;
+  max-width:100%;
+  margin:12px auto;
+  border:1px solid var(--border);
+  border-radius:var(--radius);
+  background:var(--surface);
+  color:var(--text-primary);
+  padding:12px 18px;
+  cursor:pointer;
+  font:inherit;
+  text-align:left;
+  min-height:48px;
+}
+.online-mode { display:flex; flex-wrap:wrap; gap:8px; }
+.online-mode button { flex:auto; min-height:48px; white-space:normal; }
+.online-mode [aria-pressed=true] { border-color:var(--accent); background:var(--accent-quiet); color:var(--accent-text); }
+.online-code { font:600 1.15rem/1.6 var(--mono,monospace); user-select:all; -webkit-user-select:all; overflow-wrap:anywhere; }
+.online-values { display:flex; flex-wrap:wrap; gap:14px; align-items:start; }
+.online-reading { display:grid; min-width:0; flex:1 1 11rem; border-top:1px solid var(--border); padding-top:10px; }
+.online-reading strong {font-size:1.13em;}
+.online-reading time {color:var(--text-secondary); font-size:.94em;}
+.online-reading summary { padding:12px 0; min-height:48px; cursor:pointer; }
+.online-reading ol { margin:0; padding:0; max-height:40vh; overflow:auto; list-style:none; }
+.online-reading li { display:flex; flex-wrap:wrap; justify-content:space-between; padding-block:6px; border-bottom:1px solid var(--border); }
+.online-panel.card { margin-top:12px; }
+.online-panel.card > p, .online-panel.card form p, .online-panel .online-info p { margin-block:0; }
+.online-panel h3.online-state {
+  color:var(--text-primary); display:flex; align-items:center; gap:9px; font-size:1em;
+}
+.online-panel .online-state::before {
+  content:""; width:9px; height:9px; border-radius:50%; flex:none; background:var(--text-secondary);
+}
+.online-panel .online-state[data-ready=true]::before { background:var(--accent); }
+.online-server {display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between}
+.online-info summary {cursor:pointer; padding:12px 0; min-height:48px; color:var(--accent-text);}
+.online-panel .online-info p {padding:6px 0;}
+.online-pulse {white-space:nowrap;}
+.online-panel .online-reading strong {font-size:clamp(1.2em,1.8vw,1.6em);letter-spacing:-.02em}
+.online-panel .online-reading {gap:6px}

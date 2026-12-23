@@ -1,0 +1,226 @@
+/* Keep the mountain line below the clock, even in a short desktop pane.
+   The sun's highest edge is 155 of 196 units above the base of the art.
+   The bottom 8% of the foreground deliberately bleeds into the paper. */
+:where(.orbit-home) .scene {
+  container-type:size;
+  width:100%;
+  height:100%;
+  background:var(--paper);
+  overflow:clip;
+}
+:where(.orbit-home) .scene .sky {
+  --scene-land:clamp(31cqw,43cqh,46cqw);
+  --scene-air:calc(100cqh - var(--scene-land) * .71);
+  --scene-dial:min(92cqw,calc((var(--scene-air) - 14px) / .8));
+  position:relative;
+  isolation:isolate;
+  width:100%;
+  height:100%;
+  overflow:hidden;
+  background:linear-gradient(var(--paper),var(--high) 33%,var(--mid) 64%,var(--low) 86%,var(--paper));
+}
+:where(.orbit-home) .scene .horizon,:where(.orbit-home) .scene .stars {
+  position:absolute;
+  z-index:-1;
+  pointer-events:none;
+  left:0;
+  width:100%;
+}
+:where(.orbit-home) .scene .horizon {height:var(--scene-land);bottom:calc(var(--scene-land) * -.08);overflow:visible}
+:where(.orbit-home) .scene .stars {
+  top:5%;
+  height:94%;
+  mask-image:radial-gradient(closest-side at 50% 45%,transparent 50%,black 82%);
+}
+:where(.orbit-home) .scene .stars i {position:absolute;width:2px;height:2px;border-radius:50%;background:#fff}
+:where(.orbit-home) .scene .stars i:nth-child(6n+4) {
+  width:7px;
+  height:9px;
+  clip-path:polygon(50% 0,61% 40%,100% 50%,61% 59%,50% 100%,39% 59%,0 50%,39% 40%);
+}
+/* A clock, including on days with no appointments. The fixed bezel has a
+   separate pointer for now. Only the peach selection moves under a finger. */
+:where(.orbit-home) .day-scene .sky {
+  --day-face:min(96cqw, max(264px,75cqh));
+  --scene-land:clamp(29cqw,36cqh,46cqw);
+  background:linear-gradient(180deg,var(--paper),var(--high) 22%,var(--mid) 55%,var(--low) 83%,var(--paper));
+}
+:where(.orbit-home) .day-dial {
+  position:relative;
+  width:var(--day-face);
+  aspect-ratio:1;
+  margin-inline:auto;
+  top:1cqh;
+  container-type:inline-size;
+  -webkit-tap-highlight-color:transparent;
+  user-select:none;
+  -webkit-user-select:none;
+  font-variant-numeric:tabular-nums;
+}
+:where(.orbit-home) .day-grip,:where(.orbit-home) .day-face {position:absolute;inset:0;width:100%;height:100%}
+:where(.orbit-home) .day-grip {clip-path:circle(50%);touch-action:pinch-zoom}
+:where(.orbit-home) .day-face {pointer-events:none;filter:drop-shadow(0 6px 6px #10142f47)}
+.orbit-home .day-center {
+  position:absolute;
+  top:50%;
+  left:50%;
+  transform:translate(-50%,-50%);
+  display:flex;
+  flex-direction:column;
+  border-radius:50%;
+  color:#fff9ed;
+  width:50%;
+  height:50%;
+  touch-action:pan-y pinch-zoom;
+  gap:1.55cqi;
+  line-height:1.08;
+}
+:where(.orbit-home) .day-center > span:first-child {font-size:clamp(14px,4.7cqi,20px);color:#abf2e7}
+:where(.orbit-home) .day-center strong {font-size:15.2cqi;letter-spacing:-.035em;font-weight:595;line-height:1}
+:where(.orbit-home) .day-center[data-preview=true] > span:first-child {color:#ffd39e}
+:where(.orbit-home) .day-scene .day-center .orbit-dial-index {
+  position:static;
+  display:block;
+  line-height:1.15;
+  transform:none;
+  font-size:clamp(12.5px,4.2cqi,19px);
+  text-align:center;
+  text-wrap:balance;
+}
+:where(.orbit-home) .day-scene .day-center .orbit-dial-index::before,:where(.orbit-home) .day-scene .day-center .orbit-dial-index::after {display:none}
+.orbit-home .day-node {
+  display:grid;
+  position:absolute;
+  place-items:center;
+  width:var(--marker-diameter);
+  height:var(--marker-diameter);
+  padding:0;
+  transform:translate(-50%,-50%);
+  border:0;
+  border-radius:50%;
+  background:conic-gradient(#93f5dc var(--partial),#d2daeea6 var(--partial));
+  box-shadow:0 3px 8px #11153198;
+  color:#fbfbff;
+  touch-action:pinch-zoom;
+  cursor:pointer;
+  font:inherit;
+}
+:where(.orbit-home) .day-node > span {
+  width:calc(100% - 3px);height:calc(100% - 3px);
+  border-radius:50%;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  background:linear-gradient(145deg,#54658a,#1a2346 78%);
+  box-shadow:inset 0 2px 3px #ffffff42;
+  font-size:21px;
+}
+:where(.orbit-home) .day-node[data-multi=true] > span {font-size:17px;gap:2px}
+:where(.orbit-home) .day-node[aria-pressed=true] > span {
+  color:#392637;
+  background:linear-gradient(150deg,#fff1ce,#ff9b79 84%);
+  box-shadow:inset 0 1px 3px white;
+}
+:where(.orbit-home) .day-node[aria-pressed=true] {z-index:2;box-shadow:0 3px 10px #1d142e70,0 0 15px #ffac76a6;background:conic-gradient(#89ffe4 var(--partial),#fff6d8 var(--partial))}
+:where(.orbit-home) .day-node:focus-visible,:where(.orbit-home) .day-center:focus-visible {outline:3px solid white!important;outline-offset:1px!important}
+:where(.orbit-home) .day-node i {
+  position:absolute;
+  right:-1px;
+  bottom:-1px;
+  border-radius:50%;
+  border:1.5px solid #131f3a;
+  background:#91f5da;
+  color:#062822;
+  font:700 14px/17px var(--font);
+  width:20px;
+  height:20px;
+  pointer-events:none;
+}
+.orbit-home button.day-watch {
+  position:absolute;
+  bottom:1%;
+  right:4%;
+  color:#fff;
+  padding-inline:15px;
+  font-size:.91rem;
+  font-weight:580;
+  isolation:isolate;
+}
+:where(.orbit-home) .day-watch::before {
+  content:"";
+  position:absolute;
+  inset:5px 0;
+  background:#131b3be8;
+  border:1px solid #f4eddd60;
+  border-radius:30px;
+  z-index:-1;
+}
+:where(.orbit-home) .day-preview {padding:8px 5% 12px}
+:where(.orbit-home) .day-preview div {display:flex;justify-content:space-between;align-items:center;gap:1px;flex-wrap:wrap}
+.orbit-home .day-preview button {color:var(--accent);font-size:.94rem}
+:where(.orbit-home) .day-preview .day-preview-seek {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px}
+:where(.orbit-home) .day-preview-seek time {
+  color:var(--ink);
+  font-size:1.05rem;
+  font-weight:650;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+:where(.orbit-home) .day-preview input[type=range] {display:block;min-width:0;width:100%;height:48px;accent-color:var(--accent);margin:0;padding:0;cursor:ew-resize}
+:where(.orbit-home) .day-preview p {font-size:.92em;color:var(--muted);text-wrap:balance}
+:where(.orbit-home) .day-status {color:var(--accent);font-weight:620}
+:where(.orbit-home) .oh-menu time {font-variant-numeric:tabular-nums;color:var(--accent)}
+:where(.orbit-home) .day-link {padding-block:10px}
+:where(.orbit-home) .day-link p {margin:0}
+:where(.orbit-home) .oh-task .oh-primary[data-done=true] {background:var(--tint);color:var(--accent)}
+@container (max-height:325px){
+  :where(.orbit-home) .day-scene .sky {--scene-land:32cqh}
+}
+@media (max-width:355px){
+  .orbit-home .day-preview button{font-size:.86rem}
+  .orbit-home .day-watch{right:1%;font-size:.84rem}
+  :where(.orbit-home) .oh-selection h1 {font-size:1.31em}
+  :where(.orbit-home) .oh-selection p {font-size:.86em}
+}
+@media (hover:hover) {
+  :where(.orbit-home) .day-node:not(:disabled):hover > span {filter:brightness(1.14)}
+  :where(.orbit-home) .day-watch:hover::before {background:#16294e}
+}
+
+:root[data-theme=light] .orbit-home .day-scene .day-disc {fill:color-mix(in srgb,var(--glow) 24%,#fffdfa)}
+:root[data-theme=light] .orbit-home .day-scene .day-face text {fill:#3e4c6a}
+:root[data-theme=light] .orbit-home .day-scene .day-center {color:#182340}
+:root[data-theme=light] .orbit-home .day-scene .day-center>span:first-child {color:#0a685d}
+:root[data-theme=light] .orbit-home .day-scene .day-center[data-preview=true]>span:first-child {color:#8f4129}
+:root[data-theme=light] .orbit-home .day-scene .day-center:focus-visible {outline-color:#16365a!important}
+.orbit-home .day-scene .day-node:disabled {color:#eef5ff;opacity:1}
+.orbit-home .day-scene .day-node[data-finished=true]:disabled>span {color:#acffdf}
+:where(.orbit-home) .day-node[data-finished=true] {border:1px solid #9af9d8}
+@container(max-width:297px){
+  :where(.orbit-home) .day-node {scale:1}
+  :where(.orbit-home) .day-node>span {width:39px;height:39px}
+  .orbit-home .day-node {background:transparent;box-shadow:none}
+  :where(.orbit-home) .day-node>span {border:1px solid #c5d3eb}
+  :where(.orbit-home) .day-node[data-finished=true] {border:0}
+  :where(.orbit-home) .day-node[data-finished=true]>span {border-color:#9af9d8}
+  :where(.orbit-home) .day-node[aria-pressed=true]>span {border-color:#fff6d8}
+}
+@media (prefers-color-scheme:light) {
+
+:root:not([data-theme=dark]) .orbit-home .day-scene .day-disc {fill:color-mix(in srgb,var(--glow) 24%,#fffdfa)}
+:root:not([data-theme=dark]) .orbit-home .day-scene .day-face text {fill:#3e4c6a}
+:root:not([data-theme=dark]) .orbit-home .day-scene .day-center {color:#182340}
+:root:not([data-theme=dark]) .orbit-home .day-scene .day-center>span:first-child {color:#0a685d}
+:root:not([data-theme=dark]) .orbit-home .day-scene .day-center[data-preview=true]>span:first-child {color:#8f4129}
+:root:not([data-theme=dark]) .orbit-home .day-scene .day-center:focus-visible {outline-color:#16365a!important}
+}
+
+.orbit-home .day-center.orbit-sample {
+  gap:1cqi;
+  font-size:clamp(12.5px,4.2cqi,18px);
+}
+.orbit-home .orbit-sample strong {font-size:13cqi}
+.orbit-home .orbit-sample[data-source=archive] strong,
+.orbit-home .orbit-sample[data-source=stale] strong {font-size:10cqi}
+.orbit-home .day-center.orbit-sample > span:first-child {font-size:1em}
+.orbit-home .orbit-sample time {font-weight:620;font-size:1.04em}

@@ -22,7 +22,7 @@ import { chromium } from 'playwright'
 import { FROZEN, seed, settleAny, settle, SCREENS, go } from './visual.mjs'
 
 const scale = process.argv[2] ?? 'normal'
-const АДРЕС = 'http://localhost:5199'
+const АДРЕС = process.env.URL ?? 'http://localhost:5199'
 
 const browser = await chromium.launch()
 const page = await (await browser.newContext({ viewport: { width: 360, height: 780 }, locale: 'ru-RU', hasTouch: true })).newPage()

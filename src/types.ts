@@ -485,7 +485,7 @@ export type TextScale = 'small' | 'normal' | 'large' | 'xlarge'
 export type Density = 'compact' | 'normal' | 'roomy'
 
 /** Визуальный стиль независимо от читаемости текста и плотности. */
-export type InterfaceStyle = 'classic' | 'modern' | 'journal' | 'rhythm' | 'clear'
+export type InterfaceStyle = 'classic' | 'modern' | 'journal' | 'rhythm' | 'clear' | 'orbit'
 
 /**
  * Разделы нижней навигации.
@@ -721,6 +721,8 @@ export interface MealTimer {
 }
 
 export interface GlucoseTimer {
+  /** Явная связь с замером после еды на этом устройстве. */
+  linkedReadingId?: string
   id: string
   person: string
   startedAt: number

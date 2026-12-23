@@ -8,6 +8,11 @@ import './modern.css'
 import './styles/appearance-colors.css'
 import './styles/appearance.css'
 import './styles/cgm-demo.css'
+import './styles/orbit-shell.css'
+import './orbit/home.css'
+import './orbit/day.css'
+import './orbit/fan.css'
+import './styles/online.css'
 
 const native = Capacitor.isNativePlatform()
 

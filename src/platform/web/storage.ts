@@ -320,8 +320,8 @@ export const webStorage: StoragePort = {
   async readCgmSeries(person, sensor, window, expectedReference) {
     return readCgmSeries(await openDb(), META, person, sensor, window, expectedReference)
   },
-  async clearCgmHistory(person, expected) {
-    await clearCgmHistory(await openDb(), person, expected)
+  async clearCgmHistory(person, expected, source) {
+    await clearCgmHistory(await openDb(), person, expected, source)
   },
 
   async restoreBackup(incoming, fallback) {

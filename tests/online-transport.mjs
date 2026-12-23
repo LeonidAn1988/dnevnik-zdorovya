@@ -1,6 +1,8 @@
 /** Loopback only. No account, phone, clinical history or system notification. */
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { request as post } from 'node:http'
+import { createHash, randomBytes } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { build } from 'esbuild'
 import { createRelay } from '../tools/online-relay/server.mjs'
@@ -77,6 +79,47 @@ assert.throws(() => createRelay({ origins: ['http://example.org'] }))
 assert.throws(() => createRelay({ origins: ['https://example.org/another'] }))
 assert.throws(() => createRelay({ snapshotMs: 75_001 }))
 assert.throws(() => createRelay({ snapshotMs: 0 }))
+assert.throws(() => createRelay({ setupHash: '' }))
+const setup = randomBytes(16).toString('hex')
+const setupHash = createHash('sha256').update(setup).digest('base64url')
+await relay({ setupHash }, async (endpoint) => {
+  const { writer } = await createChannel(endpoint, undefined, setup)
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + writer.token }
+  const partial = []
+  try {
+    for (let i = 0; i < 4; i++) {
+      const req = post(endpoint + '/v1/publish', { method: 'POST', headers })
+      partial.push(req)
+      req.on('error', () => {})
+      req.write('{')
+      await new Promise((resolve, reject) => req.write(' ', (e) => e ? reject(e) : resolve()))
+    }
+    await sleep(50)
+    await assert.rejects(publishSnapshot(writer, 'fifth'), codeIs('limit'))
+  } finally {
+    partial.forEach((req) => req.destroy())
+  }
+  await sleep(50)
+  await publishSnapshot(writer, 'next')
+  await revokeChannel(writer)
+})
+await relay({ setupHash, maxChannels: 1 }, async (endpoint) => {
+  const info = await nativeFetch(endpoint + '/v1/healthz')
+  assert.deepEqual(await info.json(), { version: 1, protected: true })
+  await assert.rejects(createChannel(endpoint), codeIs('setup'))
+  await assert.rejects(createChannel(endpoint, undefined, 'broken'), codeIs('setup'))
+  await assert.rejects(createChannel(endpoint, undefined, randomBytes(16).toString('hex')), codeIs('setup'))
+  const pair = await createChannel(endpoint, undefined, setup.toUpperCase().match(/.{4}/g).join('-'))
+  assert.equal(JSON.stringify(pair).includes(setup), false)
+  globalThis.fetch = (url, init) => {
+    assert.equal(JSON.stringify([String(url), init]).includes(setup), false)
+    return nativeFetch(url, init)
+  }
+  const reader = await joinChannel(endpoint, pair.code)
+  await publishSnapshot(pair.writer, snapshot)
+  assert.equal((await readSnapshot(reader, 0)).text, snapshot)
+  await revokeChannel(pair.writer)
+})
 await assert.rejects(joinChannel('https://localhost', 'not-an-invite'), codeIs('invite'))
 
 const origin = 'https://localhost:5199'
@@ -253,8 +296,9 @@ await relay({ requestsPerMinute: 1 }, async (endpoint) => {
     headers: { Origin: 'http://localhost:5199' },
   })
   assert.equal(vite.headers.get('access-control-allow-origin'), 'http://localhost:5199')
-  await createChannel(endpoint)
+  const { writer } = await createChannel(endpoint)
   await assert.rejects(createChannel(endpoint), codeIs('limit'))
+  await revokeChannel(writer)
 })
 await relay({ idleMs: 220, maxWaiters: 1 }, async (endpoint) => {
   const { code, writer } = await createChannel(endpoint)
@@ -268,7 +312,9 @@ await relay({ idleMs: 220, maxWaiters: 1 }, async (endpoint) => {
 
 // A stale encrypted body must disappear even when the reader keeps polling.
 // The session and both sides' last accepted revisions survive independently.
-await relay({ snapshotMs: 180, pollMs: 150 }, async (endpoint) => {
+// Give the async Web Crypto operation room on a busy CI runner. The expiry
+// remains short and independent of the time the reader can wait for resumption.
+await relay({ snapshotMs: 180, pollMs: 1500 }, async (endpoint) => {
   const { code, writer } = await createChannel(endpoint)
   const outdated = structuredClone(writer)
   const reader = await joinChannel(endpoint, code)
@@ -278,7 +324,7 @@ await relay({ snapshotMs: 180, pollMs: 150 }, async (endpoint) => {
   await assert.rejects(publishSnapshot(outdated, 'late'), codeIs('conflict'))
   const start = performance.now()
   assert.equal(await readSnapshot(reader, 0), null)
-  assert.ok(performance.now() - start >= 125, 'Expired snapshot caused a poll loop')
+  assert.ok(performance.now() - start >= 1450, 'Expired snapshot caused a poll loop')
   assert.equal(reader.revision, 1)
   const pending = readSnapshot(reader, 1)
   await sleep(25)

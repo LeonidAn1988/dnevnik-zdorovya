@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useReducer, useRef, useState, type Dispatch } from 'react'
 import { createCgmDemo, demoWindowStart, stepCgmDemo, type CgmDemo, type CgmDemoAction, type DemoKind } from '../cgm/demo'
+import { DEMO_PAUSE_MIN, DEMO_REPEAT_MIN, validDemoRange, type DemoRange } from '../notifications/cgm-preview'
 import { десятичное, plural } from '../logic/plural'
 import { ChevronIcon, ListIcon } from './icons'
 
@@ -31,14 +32,26 @@ const text: Record<DemoKind, string> = {
   'preview-gap': 'Показано сообщение о перерыве',
   'preview-recovery': 'Показано сообщение о восстановлении',
   'preview-test': 'Показано пробное уведомление',
+  'range-on': 'Установлены тестовые границы',
+  'range-off': 'Тестовые границы выключены',
+  'preview-lower': 'Тестовый замер ниже нижней границы',
+  'preview-upper': 'Тестовый замер выше верхней границы',
+  'repeat-lower': 'Повторный сигнал о снижении',
+  'repeat-upper': 'Повторный сигнал о превышении',
+  'ack-lower': 'Сигнал о снижении подтверждён',
+  'ack-upper': 'Сигнал о превышении подтверждён',
+  'pause-lower': 'Сигнал о снижении поставлен на паузу',
+  'pause-upper': 'Сигнал о превышении поставлен на паузу',
   'blocked-denied': 'Нет разрешения на уведомления',
   'blocked-muted': 'Показ заблокирован в настройках канала',
   dismissed: 'Уведомление закрыто',
   skipped: 'Сигнал выключен в настройках',
 }
 const syncEvents = new Set<DemoKind>(['started', 'waiting', 'warming', 'sample', 'lost', 'opened', 'recovered', 'missed', 'backfill', 'revoked', 'ended'])
-const noticeText = { test: 'Пробное уведомление', gap: 'Новые данные не поступили', recovery: 'Данные снова поступают' }
-const signalLabel = { gap: 'Сигнал о перерыве', recovery: 'Сигнал о восстановлении', test: 'Пробное уведомление' }
+const noticeText = { test: 'Пробное уведомление', gap: 'Новые данные не поступили', recovery: 'Данные снова поступают',
+  lower: 'Сахар ниже тестовой границы', upper: 'Сахар выше тестовой границы' }
+const signalLabel = { gap: 'Сигнал о перерыве', recovery: 'Сигнал о восстановлении', test: 'Пробное уведомление',
+  lower: 'Сигнал о снижении', upper: 'Сигнал о превышении' }
 function eventText(row: CgmDemo['events'][number]) {
   return row.signal ? `${signalLabel[row.signal]} · ${text[row.kind]}` : text[row.kind]
 }
@@ -62,14 +75,25 @@ function BellIcon() {
 function Preview({ state, send }: Controls) {
   const last = state.events[0]?.kind
   const blocked = last === 'blocked-denied' || last === 'blocked-muted'
+  const ticket = state.thresholds?.ticket
   if (state.notice === null && !blocked) return null
   return <div className="linx-notice" data-demo-notice={state.notice ?? undefined}>
     <BellIcon />
     <div><strong>{state.notice ? noticeText[state.notice] : eventText(state.events[0])}</strong>
-      <p>{blocked ? 'В разделе «Сигналы» выберите условие «Разрешены».' : 'Пример внутри демо.'}</p>
+      <p>{blocked ? 'В разделе «Сигналы» выберите условие «Разрешены».'
+        : ticket ? `${ticket.repeat ? 'Повтор в демо' : 'Пример в демо'} · ${time(ticket.emittedAt)}` : 'Пример внутри демо.'}</p>
     </div>
     {state.notice && <button className="btn btn--icon" type="button" aria-label="Закрыть уведомление"
       data-demo-action="dismiss" onClick={() => send({ type: 'dismiss' })}><CloseIcon /></button>}
+    {ticket && <div className="linx-notice__actions">
+      <div className="linx-buttons">
+        <button className="btn" type="button" data-demo-action="ack"
+          onClick={() => send({ type: 'ack', ticket })}>Подтвердить</button>
+        <button className="btn" type="button" data-demo-action="pause"
+          onClick={() => send({ type: 'pause', ticket })}>Пауза на {DEMO_PAUSE_MIN} мин</button>
+      </div>
+      <p>Подтверждение отключит повторы этого сигнала. Вторая граница останется активной.</p>
+    </div>}
   </div>
 }
 
@@ -97,19 +121,28 @@ function DemoTrace({ state, trace }: { state: CgmDemo; trace: ReturnType<typeof 
   if (!rows.length) return null
   const { from, holes } = trace
   const x = (at: number) => 6 + 488 * (at - from) / (state.now - from)
-  const y = (value: number) => 8 + (7 - value) * 55
+  const range = state.thresholds?.range
+  const levels = [...rows.map(row => row.value), ...(range ? [range.lower, range.upper] : [])]
+  const min = Math.min(5, Math.floor(Math.min(...levels)))
+  const max = Math.max(7, Math.ceil(Math.max(...levels)))
+  const ticks = [max, (max + min) / 2, min]
+  const y = (value: number) => 8 + (max - value) * 110 / (max - min)
   const path = rows.map((row, i) => {
     const join = i > 0 && row.at - rows[i - 1].at === MINUTE
     return (join ? 'L' : 'M') + x(row.at) + ' ' + y(row.value)
   }).join(' ')
   return <div className="linx-trace">
     <figure aria-label="Тестовые показания, ммоль/л">
-      <div className="linx-trace__scale" aria-hidden="true"><span>7</span><span>6</span><span>5</span></div>
+      <div className="linx-trace__scale" aria-hidden="true">{ticks.map(level =>
+        <span key={level}>{String(level).replace('.', ',')}</span>)}</div>
       <svg viewBox="0 0 500 126" preserveAspectRatio="none" aria-hidden="true" focusable="false">
         {holes.map(hole => <rect key={hole.from} x={x(hole.from)} width={x(hole.to) - x(hole.from)} y="0" height="126" />)}
-        {[7, 6, 5].map(level => <line key={level} x1={0} x2={500} y1={y(level)} y2={y(level)} />)}
+        {ticks.map(level => <line key={level} x1={0} x2={500} y1={y(level)} y2={y(level)} />)}
+        {range && [range.lower, range.upper].map(level =>
+          <line className="linx-trace__limit" key={level} x1={0} x2={500} y1={y(level)} y2={y(level)} />)}
         <path d={path} vectorEffect="non-scaling-stroke" />
-        {rows.map(row => <g data-origin={row.origin} key={row.at}>
+        {rows.map(row => <g data-origin={row.origin} key={row.at}
+          data-limit={range && (row.value < range.lower ? 'lower' : row.value > range.upper ? 'upper' : undefined)}>
           <path className="linx-trace__dot" d={`M${x(row.at)} ${y(row.value)}h0.01`} vectorEffect="non-scaling-stroke" />
           {row.origin === 'backfill' && <path className="linx-trace__hole"
             d={`M${x(row.at)} ${y(row.value)}h0.01`} vectorEffect="non-scaling-stroke" />}
@@ -118,7 +151,8 @@ function DemoTrace({ state, trace }: { state: CgmDemo; trace: ReturnType<typeof 
       <div className="linx-trace__times" aria-hidden="true">
         <span>{time(from)}</span><span>{time(state.now)}</span>
       </div>
-      <figcaption>{holes.length > 0 && 'Затенены пропуски в данных. '}
+      <figcaption>{range && `Пунктиром отмечены тестовые границы ${десятичное(range.lower)} и ${десятичное(range.upper)} ммоль/л. `}
+        {holes.length > 0 && 'Затенены пропуски в данных. '}
         {rows.some(row => row.origin === 'backfill') ? 'Пустые кружки — из истории.'
           : !holes.length && 'Все замеры на графике тестовые.'}</figcaption>
     </figure>
@@ -128,7 +162,8 @@ function DemoTrace({ state, trace }: { state: CgmDemo; trace: ReturnType<typeof 
         <thead><tr><th scope="col">Время</th><th scope="col">ммоль/л</th></tr></thead>
         <tbody>{[...rows].reverse().map(row => <tr key={row.at}>
           <td>{time(row.at)}{row.origin === 'backfill' && <span className="linx-hint"> · из истории</span>}</td>
-          <td>{десятичное(row.value)}</td>
+          <td>{десятичное(row.value)}
+            {range && (row.value < range.lower ? ' · ниже' : row.value > range.upper ? ' · выше' : '')}</td>
         </tr>)}</tbody>
       </table>
     </details>
@@ -236,6 +271,83 @@ function Sync({ state, send }: Controls) {
   </>
 }
 
+const sides = ['lower', 'upper'] as const
+
+function RangeEditor({ range, apply }: { range?: DemoRange; apply: (next: DemoRange | null) => void }) {
+  const [values, setValues] = useState({ lower: range ? десятичное(range.lower) : '', upper: range ? десятичное(range.upper) : '' })
+  const [error, setError] = useState('')
+  const description = useId()
+  function parse(value: string) {
+    return /^\d{1,2}([,.]\d)?$/.test(value.trim()) ? Number(value.trim().replace(',', '.')) : NaN
+  }
+  return <form className="linx-range" onSubmit={event => {
+    event.preventDefault()
+    const next = { lower: parse(values.lower), upper: parse(values.upper) }
+    if (!validDemoRange(next)) {
+      setError(next.lower >= next.upper ? 'Верхняя граница должна быть больше нижней.'
+        : 'Введите оба числа от 0,2 до 99,9. После запятой можно указать одну цифру.')
+      return
+    }
+    apply(next)
+  }}>
+    <div className="linx-range__fields">
+      {sides.map(side => <label key={side} className="linx-select">
+        {side === 'lower' ? 'Нижняя' : 'Верхняя'}
+        <input type="text" inputMode="decimal" autoComplete="off" data-demo-limit={side} value={values[side]}
+          aria-describedby={description} aria-invalid={!!error}
+          onChange={event => { setError(''); setValues({ ...values, [side]: event.currentTarget.value }) }} />
+      </label>)}
+    </div>
+    <p id={description} className={error ? 'critical-text' : 'linx-hint'} role="status">
+      {error || 'Введите две границы в ммоль/л. Они действуют только на вымышленных замерах в демо.'}
+    </p>
+    <div className="linx-buttons">
+      <button className="btn btn--primary" type="submit" data-demo-action="enable-range">
+        {range ? 'Применить в демо' : 'Включить в демо'}
+      </button>
+      {range && <button className="btn" type="button" onClick={() => apply(range)}>Отмена</button>}
+    </div>
+  </form>
+}
+
+function RangeAlerts({ state, send }: Controls) {
+  const [editing, setEditing] = useState(false)
+  const pair = state.thresholds
+  const latest = state.status === 'live' && state.readings.at(-1)
+  return <div className="linx-range">
+    <h3>Границы сахара</h3>
+    {!pair || editing ? <RangeEditor range={pair?.range} apply={range => {
+      setEditing(false)
+      send({ type: 'range', range })
+    }} /> : <>
+      <p data-demo-range="">{десятичное(pair.range.lower)}–{десятичное(pair.range.upper)} ммоль/л · только в демо</p>
+      <div className="linx-buttons">
+        <button className="btn" type="button" data-demo-action="edit-range" onClick={() => setEditing(true)}>Изменить</button>
+        <button className="btn" type="button" data-demo-action="disable-range"
+          onClick={() => send({ type: 'range', range: null })}>Выключить</button>
+      </div>
+      <p className="linx-hint">Выберите следующий тестовый замер. Каждый шаг добавляет минуту.
+        При выходе за границу сигнал повторяется через {DEMO_REPEAT_MIN} минут, если новые замеры всё ещё за ней.</p>
+      <div className="linx-range__samples">
+        {(['lower', 'inside', 'upper'] as const).map(level =>
+          <button key={level} className="btn" type="button" data-demo-action={`sample-${level}`}
+            onClick={() => send({ type: 'simulate', level })}>
+            {level === 'lower' ? 'Ниже' : level === 'inside' ? 'В пределах' : 'Выше'}
+          </button>)}
+      </div>
+      <div role="status" aria-atomic="true">
+        {latest && <p>Замер в {time(latest.at)} · {десятичное(latest.value)} ммоль/л</p>}
+        {sides.map(side => {
+          const { pausedUntil, episode } = pair[side]
+          const message = pausedUntil && pausedUntil > state.now ? `на паузе до ${time(pausedUntil)}`
+            : episode?.acknowledgedAt ? 'подтверждён, повторы отключены' : null
+          return message && <p key={side} className="linx-hint">{signalLabel[side]} {message}.</p>
+        })}
+      </div>
+    </>}
+  </div>
+}
+
 function Alerts({ state, send }: Controls) {
   const inactive = isStopped(state)
   return <>
@@ -243,6 +355,7 @@ function Alerts({ state, send }: Controls) {
       <h3>Уведомления</h3>
       <p className="linx-hint">Примеры появляются только здесь. Сигналы LinX и напоминания о лекарствах не изменятся.</p>
     </div>
+    {!inactive && <RangeAlerts state={state} send={send} />}
     {inactive && <p>Чтобы включить уведомления, начните новую сессию на вкладке «Связь».</p>}
     <div className="linx-switches">
       {(['gap', 'recovery'] as const).map(key => <label key={key} className="linx-switch">
@@ -308,7 +421,7 @@ function DemoPanels({ state, send, profileName, close }: Controls & { profileNam
     body.current?.scrollTo({ top: 0 })
   }, [state])
   const act: Controls['send'] = action => {
-    showResult.current = !['preference', 'permission', 'next'].includes(action.type)
+    showResult.current = !['preference', 'permission', 'next', 'range'].includes(action.type)
     send(action)
   }
   const last = state.events[0]?.kind

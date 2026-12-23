@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { Measurement } from '../types'
 import { decodeSnapshot, project, type Snapshot } from './snapshot'
 import { useArchive } from './useArchive'
+import { BackgroundSession, hasBackground, type Activity } from './background'
 import {
   createChannel,
   joinChannel,
@@ -39,6 +40,31 @@ interface Status {
   code?: string
   expiresAt?: number
   busy?: boolean
+}
+
+function packet(
+  link: Link,
+  data: Pick<Options, 'records' | 'bp' | 'glucose'> & { archive: ReturnType<typeof useArchive> }
+) {
+  if (link.closing || link.session.role !== 'writer' || link.generation !== generation()) return
+  const glucose = link.glucose && data.glucose
+  if (glucose && !data.archive) return
+  const projection = project(
+    link.owner,
+    data.records,
+    data.archive?.points ?? [],
+    link.bp && data.bp,
+    glucose,
+    Date.now()
+  )
+  if (glucose && data.archive?.error) projection.archiveUnavailable = true
+  return {
+    owner: link.owner,
+    writer: link.session,
+    text: JSON.stringify(projection),
+    bp: link.bp && data.bp,
+    glucose,
+  }
 }
 
 const KEY = 'diary.online.v1'
@@ -93,13 +119,16 @@ function restore(): Link | undefined {
   }
 }
 
-const reason = (error: unknown) => (error instanceof OnlineError ? error.message : 'Не удалось установить связь.')
+const reason = (error: unknown) =>
+  error instanceof OnlineError ? error.message : 'Не удалось установить связь.'
 
 export function useOnline(options: Options) {
   const { owner, revision, records, orbit, bp, glucose } = options
   const [readCycle, setReadCycle] = useState(0)
   const [link, setLink] = useState<Link>()
   const [status, setStatus] = useState<Status>({})
+  const [activity, setActivity] = useState<Activity>({ active: false })
+  const [background] = useState(() => (hasBackground ? new BackgroundSession(setActivity) : undefined))
   const loaded = useRef(false)
   const pending = useRef<AbortController | null>(null)
   const current = useRef(link)
@@ -114,20 +143,25 @@ export function useOnline(options: Options) {
   const snapshot = status.received
   useEffect(() => {
     if (!snapshot) return
-    const delay = Math.min(75000, Math.max(0, snapshot.sentAt + 75000 - Date.now()))
+    const delay = Math.min(75000, Math.max(0, (snapshot.heartbeatAt ?? snapshot.sentAt) + 75000 - Date.now()))
     const expiry = setTimeout(
-      () => setStatus((old) => (old.received === snapshot ? { lastContact: old.lastContact, stale: true } : old)),
+      () =>
+        setStatus((old) => (old.received === snapshot ? { lastContact: old.lastContact, stale: true } : old)),
       delay
     )
     return () => clearTimeout(expiry)
   }, [snapshot])
 
-  const change = useCallback((next: Link | undefined, info: Status) => {
-    current.current = next
-    save(next)
-    setLink(next)
-    setStatus(info)
-  }, [])
+  const change = useCallback(
+    (next: Link | undefined, info: Status) => {
+      if (current.current?.session.role === 'writer' || next?.closing) background?.stop()
+      current.current = next
+      save(next)
+      setLink(next)
+      setStatus(info)
+    },
+    [background]
+  )
 
   const disconnect = useCallback(() => {
     pending.current?.abort()
@@ -146,7 +180,13 @@ export function useOnline(options: Options) {
       else save()
     }
     const active = current.current
-    if (active && !active.closing && active.owner !== owner) disconnect()
+    if (
+      active &&
+      !active.closing &&
+      (active.owner !== owner ||
+        (active.session.role === 'writer' && ((active.bp && !bp) || (active.glucose && !glucose))))
+    )
+      disconnect()
     return () => {
       if (pending.current) {
         pending.current.abort()
@@ -154,7 +194,14 @@ export function useOnline(options: Options) {
         setStatus({})
       }
     }
-  }, [owner, change, disconnect])
+  }, [owner, bp, glucose, change, disconnect])
+
+  useEffect(() => {
+    if (!background) return
+    // A WebView can be recreated while the Android process survives.
+    background.stop()
+    return () => background.stop()
+  }, [background])
 
   // Also invalidate a link on import/identity merge even if the new person
   // happens to have the same local ID. Never retarget an existing link.
@@ -174,14 +221,14 @@ export function useOnline(options: Options) {
     return () => window.removeEventListener('storage', otherTab)
   }, [disconnect])
 
-  const start = async (endpoint: string, code: string | null) => {
+  const start = async (endpoint: string, code: string | null, setup = '') => {
     if (!owner || current.current || pending.current || (code === null && !bp && !glucose)) return
     const request = new AbortController()
     pending.current = request
     setStatus({ busy: true })
     try {
       if (code === null) {
-        const created = await createChannel(endpoint, request.signal)
+        const created = await createChannel(endpoint, request.signal, setup)
         if (request.signal.aborted) {
           void revokeChannel(created.writer).catch(() => {})
           return
@@ -204,8 +251,18 @@ export function useOnline(options: Options) {
 
   useLayoutEffect(() => {
     source.current = { records, archive, bp, glucose }
+    // Apply edits and deletions before the next network round-trip, even if
+    // the previous upload is still pending. Clear a reloading archive too.
+    if (background?.running && sending && link === current.current && link.owner === owner) {
+      const fresh = packet(link, {
+        ...source.current,
+        archive: archive ?? { owner: link.owner, points: [], error: true },
+      })
+      if (fresh) void background.refresh(fresh.writer, fresh)
+      else background.stop()
+    }
     if (sending && archiveReady) wake.current()
-  }, [records, archive, bp, glucose, archiveReady, sending])
+  }, [records, archive, bp, glucose, archiveReady, sending, background, activity.active, link, owner])
 
   useEffect(() => {
     if (!link || (!link.closing && link.owner !== owner)) return
@@ -235,6 +292,7 @@ export function useOnline(options: Options) {
         return
       }
       if (reader && (document.hidden || !navigator.onLine)) return
+      if (hasBackground && !binding.closing && document.hidden && !reader) return
       working = true
       dirty = false
       let delay = 0
@@ -245,18 +303,33 @@ export function useOnline(options: Options) {
             if (live()) change(undefined, { message: 'Доступ закрыт. Сервер больше не выдаёт данные.' })
             return
           }
-          const data = source.current
-          if (binding.glucose && data.glucose && !data.archive) return
-          const projection = project(
-            binding.owner,
-            data.records,
-            data.archive?.points ?? [],
-            binding.bp && data.bp,
-            binding.glucose && data.glucose,
-            Date.now()
-          )
-          if (binding.glucose && data.glucose && data.archive?.error) projection.archiveUnavailable = true
-          await publishSnapshot(session, JSON.stringify(projection), signal)
+          const currentSource = source.current
+          const data = packet(binding, currentSource)
+          if (!data) return
+          if (background?.running) {
+            await background.refresh(session, data)
+            if (!live() || document.hidden) return
+            if (source.current !== currentSource) {
+              working = false
+              schedule()
+              return
+            }
+          }
+          await publishSnapshot(session, data.text, signal)
+          if (!live()) return
+          if (background?.running) {
+            // The ACK belongs to this channel but the user may have edited
+            // the diary meanwhile. Hand off that revision with current data.
+            const latest =
+              source.current === currentSource
+                ? data
+                : packet(binding, {
+                    ...source.current,
+                    archive: source.current.archive ?? { owner: binding.owner, points: [], error: true },
+                  })
+            if (latest) await background.refresh(session, latest)
+            else background.stop()
+          }
           if (!live()) return
           save(link)
           setStatus((old) => ({
@@ -311,6 +384,8 @@ export function useOnline(options: Options) {
     const resume = () => {
       if (current.current !== binding) return
       if (reader) setReadCycle((n) => n + 1)
+      else if (background?.running && session.role === 'writer')
+        void background.refresh(session).then(refresh)
       else refresh()
     }
     const visible = () => {
@@ -334,7 +409,7 @@ export function useOnline(options: Options) {
       window.removeEventListener('pageshow', resume)
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [link, owner, change, disconnect, readCycle])
+  }, [link, owner, change, disconnect, readCycle, background])
 
   const visible = link?.closing || link?.owner === owner
   return {
@@ -342,6 +417,14 @@ export function useOnline(options: Options) {
     status: link && !visible ? {} : status,
     archive,
     start,
+    background: background && {
+      ...activity,
+      start: () =>
+        background.start(() =>
+          link && current.current === link && link.owner === owner ? packet(link, source.current) : undefined
+        ),
+      stop: () => background.stop(),
+    },
     disconnect,
     retry: () => wake.current(),
     bp,

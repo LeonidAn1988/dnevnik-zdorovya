@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 
-const output = await build({ entryPoints: ['src/online/snapshot.ts'], write: false, bundle: true, format: 'esm' })
+const output = await build({
+  entryPoints: ['src/online/snapshot.ts'],
+  write: false,
+  bundle: true,
+  format: 'esm',
+})
 const { project, decodeSnapshot, linkStatus, DAY } = await import(
   'data:text/javascript;base64,' + Buffer.from(output.outputFiles[0].contents).toString('base64')
 )
@@ -49,3 +54,22 @@ assert.equal(linkStatus(snapshot, now + 45001), 'stale')
 assert.equal(linkStatus(snapshot, now - 16000), 'clock')
 assert.equal(linkStatus(snapshot, now + 45000), 'recent')
 console.log('OK · владелец, отсутствие лишних полей, время, границы окна, типы и состав дневников')
+const background = { ...snapshot, background: true, heartbeatAt: now + 240000 }
+assert.equal(linkStatus(background, now + 240001), 'recent')
+assert.equal(linkStatus(background, now + 290000), 'stale')
+const nativePoint = { ...samples[0], ts: now + 239000, receivedAt: now + 239999 }
+const decoded = decodeSnapshot(JSON.stringify({ ...background, nativePoint }))
+assert.equal(decoded.sentAt, now)
+assert.equal(decoded.nativePoint.ts, nativePoint.ts)
+assert.equal(decoded.nativePoint.sensor, undefined)
+for (const patch of [
+  { heartbeatAt: undefined },
+  { background: undefined },
+  { heartbeatAt: now - 1 },
+  { heartbeatAt: now + 3600000 },
+  { nativePoint: { ...nativePoint, unit: 'x' } },
+  { nativePoint: { ...nativePoint, receivedAt: now } },
+  { nativePoint: { ...nativePoint, ts: now - 1 } },
+  { nativePoint: { ...nativePoint, receivedAt: now + 250000 } },
+])
+  assert.equal(decodeSnapshot(JSON.stringify({ ...background, ...patch })), null)

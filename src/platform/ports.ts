@@ -124,8 +124,8 @@ export interface StoragePort {
   listCgmSeries(person: string): Promise<CgmSeriesInfo[]>
   /** A missing, foreign, or replaced series is null. An owned series can have no points in the window. */
   readCgmSeries(person: string, sensor: string, window: CgmWindow, expectedReference?: string): Promise<CgmHistory | null>
-  /** Only delete the exact set of series and counts shown for confirmation. */
-  clearCgmHistory(person: string, expected: readonly CgmSeriesInfo[]): Promise<void>
+  /** Recheck the full reviewed snapshot before deleting the chosen source. */
+  clearCgmHistory(person: string, expected: readonly CgmSeriesInfo[], source?: CgmHistory['source']): Promise<void>
 
   /** Restore a backup in one transaction, including settings and photo deletion. */
   restoreBackup(incoming: ImportResult, fallback: Settings): Promise<RestoreResult>

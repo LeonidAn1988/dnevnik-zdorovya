@@ -35,6 +35,9 @@ dialog.cgm-demo[open], section.linx-example {
   margin: auto;
   padding: 0;
   overflow: hidden;
+  /* Only the body scrolls. A focused control near its bottom must never
+     move the persistent demo label and close button above the dialog. */
+  overflow: clip;
   overflow-wrap: anywhere;
   background: var(--surface);
   color: var(--text-primary);
@@ -119,6 +122,21 @@ dialog.cgm-demo[open], section.linx-example {
   background: var(--accent-quiet);
   border-radius: var(--radius-sm);
 }
+.linx-notice__actions { grid-column: 1 / -1; display: grid; gap: var(--space-2); }
+.linx-notice[data-demo-notice="lower"] strong { color: var(--critical-text); }
+.linx-notice[data-demo-notice="upper"] strong { color: var(--warning-text); }
+.linx-range { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+.linx-range__fields, .linx-range__samples {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.linx-range__fields input { min-width: 0; width: 100%; min-height: var(--tap); font-size: var(--fs-2); }
+.linx-range__samples { grid-template-columns: 1fr 1.65fr 1fr; }
+.linx-range__samples .btn { min-width: 0; padding-inline: var(--space-1); }
+@media (max-width: 360px) {
+  .linx-range__samples { grid-template-columns: minmax(0,1fr); }
+}
 .linx-status__heading h3 { flex: 1 1 10rem; }
 .linx-status:is([data-demo-status=connection-lost],[data-demo-status=stale]) h3 { color: var(--warning-text); }
 .linx-value { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin-top: var(--space-2); }
@@ -142,6 +160,9 @@ dialog.cgm-demo[open], section.linx-example {
 .linx-trace svg { display: block; width: 100%; height: clamp(80px, 14dvh, 124px); }
 .linx-trace rect { fill: var(--accent-quiet); }
 .linx-trace line { stroke: var(--grid); vector-effect: non-scaling-stroke; }
+.linx-trace .linx-trace__limit { stroke: var(--text-secondary); stroke-dasharray: 4 4; }
+.linx-trace [data-limit="lower"] .linx-trace__dot { stroke: var(--critical-text); }
+.linx-trace [data-limit="upper"] .linx-trace__dot { stroke: var(--warning-text); }
 .linx-trace path { fill: none; stroke: var(--series-sys); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 .linx-trace .linx-trace__dot { stroke-width: 7; }
 .linx-trace .linx-trace__hole { stroke-width: 3.5; stroke: var(--surface); }

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Comp
 import { createPortal, flushSync } from 'react-dom'
 import type { CgmSeriesInfo } from '../cgm/archive'
 import { cgmCsv, cgmDayInput, cgmTrace, cgmWindow } from '../cgm/report'
-import type { CgmHistory } from '../cgm/juggluco'
+import { MAPPED_CGM_SOURCE, type CgmHistory } from '../cgm/juggluco'
 import { platform } from '../platform/ports'
 import type { Person } from '../types'
 import { CgmHistoryImport } from './CgmHistoryImport'
@@ -94,7 +94,7 @@ function ReportBody({ history, window, profileName, reference, trace, clock }: {
       <dl className="cgm-report__facts">
         <div><dt>Профиль</dt><dd>{profileName}</dd></div>
         <div><dt>Период</dt><dd>{clock.date.format(window.from)} — {clock.date.format(window.to - 1)} · {clock.timeZone}</dd></div>
-        <div><dt>Источник</dt><dd>Juggluco TSV · ряд {reference}</dd></div>
+        <div><dt>Источник</dt><dd>{history.source === MAPPED_CGM_SOURCE ? 'Таблица пользователя' : 'Juggluco TSV'} · ряд {reference}</dd></div>
         <div><dt>Отсчёты</dt><dd>{COUNT.format(history.samples.length)}</dd></div>
         {trace.first && trace.last && trace.first.measuredAt !== trace.last.measuredAt && <div>
           <dt>Время наблюдений</dt><dd>{clock.timestamp.format(trace.first.measuredAt)} — {clock.timestamp.format(trace.last.measuredAt)}</dd>
@@ -330,7 +330,7 @@ export function CgmArchive({ person, profileName, showArchive = false }: { perso
             <label htmlFor={seriesId}>Датчик</label>
             <select id={seriesId} className="input" value={series.indexOf(active)} onChange={event => setSelected(series[Number(event.currentTarget.value)].sensor)}>
               {series.map((item, index) => <option key={item.sensor} value={index}>
-                Ряд {item.reference} · датчик …{item.sensor.slice(-4)} · {date.format(item.firstAt)} — {date.format(item.lastAt)}
+                {item.source === MAPPED_CGM_SOURCE ? 'Таблица' : 'Ряд'} {item.reference} · датчик …{item.sensor.slice(-4)} · {date.format(item.firstAt)} — {date.format(item.lastAt)}
               </option>)}
             </select>
           </div>}
@@ -339,6 +339,7 @@ export function CgmArchive({ person, profileName, showArchive = false }: { perso
       </details>}
       {current && !series && !open && <p role="alert">Не удалось открыть архив датчика. <button className="btn" type="button" onClick={reload}>Повторить</button></p>}
       <CgmHistoryImport person={person} profileName={profileName} series={series} onArchiveChange={reload} />
+      <CgmHistoryImport mapped person={person} profileName={profileName} series={series} onArchiveChange={reload} />
     </>
   )
 }

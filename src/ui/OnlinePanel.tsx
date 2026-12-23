@@ -39,6 +39,8 @@ function describe(online: Online, now: number) {
   }
   if (status.stale) return 'Нет новых данных. Прошлые показания скрыты'
   if (!status.received) return 'Ожидаем данные с телефона'
+  if (status.received.background && linkStatus(status.received, now) === 'recent')
+    return 'Телефон на связи в фоне'
   return { recent: 'Телефон на связи', stale: 'Давно нет обновлений', clock: 'Проверьте часы устройств' }[
     linkStatus(status.received, now)
   ]
@@ -46,6 +48,12 @@ function describe(online: Online, now: number) {
 
 function Rows({ data, compact = false }: { data: Snapshot; compact?: boolean }) {
   const groups = [
+    {
+      title: 'С датчика',
+      items: data.nativePoint
+        ? [{ ts: data.nativePoint.ts, text: sugar(data.nativePoint.value, data.nativePoint.unit) }]
+        : [],
+    },
     { title: 'Сахар', items: data.glucose.map((p) => ({ ts: p.ts, text: sugar(p.mmol) })) },
     {
       title: 'Давление',
@@ -71,7 +79,9 @@ function Rows({ data, compact = false }: { data: Snapshot; compact?: boolean }) 
           <time dateTime={new Date(items[0].ts).toISOString()}>{when(items[0].ts)}</time>
           {!compact && items.length > 1 && (
             <details>
-              <summary>Все за сутки ({items.length})</summary>
+              <summary>
+                {title} за сутки · {items.length}
+              </summary>
               <ol>
                 {items.map((p, i) => (
                   <li key={i}>
@@ -95,7 +105,10 @@ export function OnlineSummary({ online, open }: { online: Online; open: () => vo
       <strong>{describe(online, now)} ›</strong>
       {link?.session.role === 'reader' && status.received && (
         <>
-          <span>С телефона · только просмотр · отправлено {when(status.received.sentAt)}</span>
+          <span>С телефона · только просмотр · снимок от {when(status.received.sentAt)}</span>
+          {status.received.background && !status.received.nativePoint && (
+            <span>Свежих показаний датчика в фоне не получено</span>
+          )}
           <Rows compact data={status.received} />
         </>
       )}
@@ -107,6 +120,7 @@ function Setup({ online, name }: { online: Online; name: string }) {
   const [reader, setReader] = useState(false)
   const [endpoint, setEndpoint] = useState('')
   const [code, setCode] = useState('')
+  const [setupKey, setSetupKey] = useState('')
   const { status, bp, glucose } = online
   const allowed = reader ? !!code.trim() : bp || glucose
   return (
@@ -117,7 +131,10 @@ function Setup({ online, name }: { online: Online; name: string }) {
           className="btn"
           aria-pressed={!reader}
           disabled={status.busy}
-          onClick={() => setReader(false)}
+          onClick={() => {
+            setReader(false)
+            setCode('')
+          }}
         >
           На телефоне
         </button>
@@ -126,7 +143,10 @@ function Setup({ online, name }: { online: Online; name: string }) {
           className="btn"
           aria-pressed={reader}
           disabled={status.busy}
-          onClick={() => setReader(true)}
+          onClick={() => {
+            setReader(true)
+            setSetupKey('')
+          }}
         >
           На компьютере
         </button>
@@ -143,8 +163,9 @@ function Setup({ online, name }: { online: Online; name: string }) {
       </p>
       {!reader && (
         <p className="muted">
-          {[bp && 'Давление и пульс', glucose && 'Сахар и последний архив датчика'].filter(Boolean).join(' · ') ||
-            'Включите дневник давления или сахара в настройках экрана.'}{' '}
+          {[bp && 'Давление и пульс', glucose && 'Сахар и последний архив Juggluco']
+            .filter(Boolean)
+            .join(' · ') || 'Включите дневник давления или сахара в настройках экрана.'}{' '}
           {allowed &&
             'До 100 замеров каждого вида и 1 440 точек архива. Без имени и заметок. Записи без владельца остаются на телефоне.'}
         </p>
@@ -154,7 +175,8 @@ function Setup({ online, name }: { online: Online; name: string }) {
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault()
-          if (allowed && endpoint.trim()) void online.start(endpoint, reader ? code : null)
+          if (allowed && endpoint.trim())
+            void online.start(endpoint, reader ? code : null, reader ? '' : setupKey)
         }}
       >
         <label>
@@ -168,22 +190,45 @@ function Setup({ online, name }: { online: Online; name: string }) {
             spellCheck={false}
             disabled={status.busy}
             value={endpoint}
-            onChange={(event) => setEndpoint(event.currentTarget.value)}
+            onChange={(event) => {
+              setEndpoint(event.currentTarget.value)
+              setSetupKey('')
+              setCode('')
+            }}
           />
         </label>
         <p className="muted">
-          Укажите один и тот же адрес своего сервера на обоих устройствах. Данные шифруются на телефоне. Сервер
-          хранит последний пакет до 75 секунд после остановки передачи.
+          Укажите один и тот же адрес своего сервера на обоих устройствах. Данные шифруются на телефоне.
+          Сервер хранит последний пакет до 75 секунд после остановки передачи.
         </p>
+        {!reader && (
+          <label>
+            Ключ владельца сервера
+            <input
+              type="password"
+              maxLength={64}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={setupKey}
+              disabled={status.busy || !endpoint.trim()}
+              onChange={(event) => setSetupKey(event.currentTarget.value)}
+            />
+            <span className="muted">
+              Для защищённого сервера введите 32 знака из файла owner.txt, созданного при установке. Сначала
+              проверьте адрес сервера.
+            </span>
+          </label>
+        )}
         {reader && (
           <label>
-            Код с телефона
+            Код с телефона · 32 знака
             <input
               type="password"
               autoComplete="off"
               maxLength={128}
               required
-              disabled={status.busy}
+              disabled={status.busy || !endpoint.trim()}
               value={code}
               onChange={(event) => setCode(event.currentTarget.value)}
             />
@@ -208,9 +253,13 @@ function Setup({ online, name }: { online: Online; name: string }) {
 
 export function OnlinePanel({ online, name }: { online: Online; name: string }) {
   const now = useClock()
-  const { link, status, archive } = online
+  const { link, status, archive, background } = online
   const writer = link?.session.role === 'writer'
-  const [hidden, setHidden] = useState(false)
+  const [hidden, setHidden] = useState(true)
+  useEffect(() => {
+    setHidden(true)
+    setCopy('')
+  }, [status.code])
   const [copy, setCopy] = useState('')
   const validCode = status.code && status.expiresAt && status.expiresAt > now
   return (
@@ -248,10 +297,10 @@ export function OnlinePanel({ online, name }: { online: Online; name: string }) 
               {validCode && (
                 <>
                   <p>
-                    Код для одного компьютера до {when(status.expiresAt!)}. Любой, кто введёт его первым, получит
-                    доступ к показаниям.
+                    Код для одного компьютера до {when(status.expiresAt!)}. Любой, кто введёт его первым,
+                    получит доступ к показаниям.
                   </p>
-                  {!hidden && <output className="online-code">{status.code}</output>}
+                  {!hidden && <span className="online-code">{status.code}</span>}
                   <div className="online-mode">
                     <button type="button" className="btn" onClick={() => setHidden(!hidden)}>
                       {hidden ? 'Показать код' : 'Скрыть код'}
@@ -274,15 +323,48 @@ export function OnlinePanel({ online, name }: { online: Online; name: string }) 
                   {copy && <span role="status">{copy}</span>}
                 </>
               )}
-              {writer && status.code && !validCode && <p>Срок кода истёк. Закройте доступ и начните заново.</p>}
+              {writer && status.code && !validCode && (
+                <p>Срок кода истёк. Закройте доступ и начните заново.</p>
+              )}
               {writer && archive?.error && (
                 <p>Архив не прочитан или два датчика дали записи в одно время. Точки архива не переданы.</p>
+              )}
+              {link.session.role === 'writer' && link.session.paired && background && (
+                <div className="stack online-background">
+                  <h3>Передача в фоне</h3>
+                  <p>
+                    {background.active && background.until
+                      ? 'Можно свернуть дневник до ' +
+                        when(background.until) +
+                        '. Остановить передачу в фоне можно и из уведомления Android.'
+                      : 'Если свернуть дневник, компьютер продолжит видеть последний снимок. Время замеров сохранится. Для этого нужны уведомления Android.'}
+                  </p>
+                  {background.message && <p role="status">{background.message}</p>}
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={background.busy}
+                    onClick={background.active ? background.stop : background.start}
+                  >
+                    {background.active
+                      ? 'Остановить передачу в фоне'
+                      : background.busy
+                      ? 'Включаем…'
+                      : 'Включить на 30 минут'}
+                  </button>
+                </div>
               )}
               {status.received && (
                 <>
                   <p>
-                    Телефон отправил данные {when(status.received.sentAt)}. У каждого замера указано своё время.
+                    Снимок дневника от {when(status.received.sentAt)}. У каждого замера указано своё время.
                   </p>
+                  {status.received.heartbeatAt && (
+                    <p>
+                      Последняя связь с телефоном {when(status.received.heartbeatAt)}.
+                      {!status.received.nativePoint && ' Свежих показаний датчика в фоне не получено.'}
+                    </p>
+                  )}
                   <Rows data={status.received} />
                 </>
               )}
@@ -306,17 +388,25 @@ export function OnlinePanel({ online, name }: { online: Online; name: string }) 
         </>
       )}
       <p className="muted">
-        Держите дневник открытым на телефоне. Связь прерывается при смене профиля и перезагрузке страницы.
+        {!background?.active &&
+          !status.received?.background &&
+          'Держите дневник открытым на телефоне или включите фоновую передачу на Android. '}
+        Смена профиля, отключение передаваемого раздела и перезагрузка страницы на телефоне закрывают доступ.
       </p>
       <details className="online-info">
         <summary>Как остановить обмен</summary>
         <p>
-          Перед закрытием дневника нажмите «Закрыть доступ» на телефоне. Дождитесь подтверждения удаления пакета с
-          сервера. Без сети отзыв повторится, пока страница открыта.
+          Перед закрытием дневника нажмите «Закрыть доступ» на телефоне. Дождитесь подтверждения удаления
+          пакета с сервера. Без сети отзыв повторится, пока страница открыта.
         </p>
-        <p>Кнопка «Завершить просмотр» отключает только компьютер. Канал истекает через сутки без передачи.</p>
+        <p>
+          Кнопка «Завершить просмотр» отключает только компьютер. Канал истекает через сутки без передачи.
+        </p>
       </details>
-      <p className="muted">Архив содержит данные из файла. Оповещения датчика показывает его приложение.</p>
+      <p className="muted">
+        Из файлов передаётся только архив Juggluco. Таблицы с ручным выбором столбцов остаются на устройстве.
+        Оповещения датчика показывает его приложение.
+      </p>
     </section>
   )
 }

@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SystemSettings.class);
         registerPlugin(BackupFile.class);
         registerPlugin(Updater.class);
+        registerPlugin(OnlineBackground.class);
         super.onCreate(savedInstanceState);
     }
 

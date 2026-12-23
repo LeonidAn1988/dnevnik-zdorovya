@@ -224,19 +224,55 @@ try {
       await first.and(page.locator('[data-dose-action=undo]')).waitFor()
       const position = (button) => ({
         y: button.getBoundingClientRect().top + scrollY,
+        screenY: button.getBoundingClientRect().top,
         scrollY,
         card: button.closest('.oh-dose').offsetHeight,
         title: button.closest('.oh-dose').querySelector('strong').offsetHeight,
         focus: document.querySelector('.oh-focus').getBoundingClientRect().top + scrollY,
         status: document.querySelector('.reveal:has([role=alert])')?.dataset.open,
       })
+      if (scale === 'xlarge') {
+        // Reproduce a late display preference. Once the root uses the saved
+        // size, the dose must not render a frame with the previous font.
+        await page.evaluate(() => { delete document.documentElement.dataset.text })
+        await page.waitForFunction(() => getComputedStyle(document.documentElement).fontSize === '16px' &&
+          !document.getAnimations().some(a => a.transitionProperty === 'font-size'))
+        const frames = await first.evaluate(async button => {
+          const root = document.documentElement
+          root.dataset.text = 'xlarge'
+          // Pin the very first layout with a 21px root. A frame sampler
+          // alone can miss the 0.01ms transition under CPU load.
+          for (const animation of root.getAnimations()) {
+            if (animation.transitionProperty === 'font-size') animation.finish()
+          }
+          const rows = []
+          for (let i = 0; i < 8; i++) {
+            if (getComputedStyle(root).fontSize === '21px') {
+              rows.push({ y: button.getBoundingClientRect().top + scrollY,
+                title: button.closest('.oh-dose').querySelector('strong').offsetHeight })
+            }
+            await new Promise(resolve => requestAnimationFrame(resolve))
+          }
+          return rows
+        })
+        assert.ok(frames.length > 1, 'Не применился очень крупный размер текста')
+        const positions = frames.map(row => row.y)
+        assert.ok(Math.max(...positions) - Math.min(...positions) < 2,
+          'Отложенный перенос строки сдвинул кнопку при крупном тексте ' + JSON.stringify(frames))
+      }
+      if (touch) {
+        // Exercise undo after a real scroll, with the control already within reach.
+        await first.evaluate(button => scrollTo(0, button.getBoundingClientRect().top + scrollY - innerHeight / 2))
+      }
       const before = await first.evaluate(position)
+      if (touch) assert.ok(before.scrollY > 0)
       await activate(first)
       await first.and(page.locator('[data-dose-action=mark]')).waitFor()
       await page.getByText('Количество в аптечке не изменилось.', { exact: false }).waitFor()
       const after = await first.evaluate(position)
       assert.ok(
-        Math.abs(after.y - before.y) < 2,
+        Math.abs(after.y - before.y) < 2 && Math.abs(after.screenY - before.screenY) < 2 &&
+          Math.abs(after.scrollY - before.scrollY) < 2,
         'Кнопка «Принял» сместилась после отмены ' + JSON.stringify({ before, after })
       )
       // Как в календаре, отмена снимает отметку. Повторное подтверждение не списывает вторую таблетку.

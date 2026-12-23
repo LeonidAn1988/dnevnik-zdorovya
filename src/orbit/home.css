@@ -219,6 +219,13 @@
 }
 @media (prefers-reduced-motion:reduce) {
   .orbit-home .oh-sheet[open] {animation:none}
+  /* The global 0.01ms duration also enables transitions on properties
+     that normally change instantly. Use the same rem token as body directly,
+     so its transient font size cannot propagate to the undo target. */
+  .orbit-home {font-size:var(--fs-2)}
+  .orbit-home, .orbit-home *, .orbit-home *::before, .orbit-home *::after {
+    transition-property:none;
+  }
 }
 
 /* Group actions keep a stable place as individual doses are checked off. */

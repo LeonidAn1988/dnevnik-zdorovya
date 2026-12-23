@@ -48,12 +48,20 @@ final class CgmOutbox {
                 store.delivered(old, "uncertain", clock.getAsLong());
                 return null;
             });
-            if (!cancel()) return;
+            // A previous notice still owns the slot. Keep checking the new
+            // incident for expiry, revocation and denial while cancellation retries.
+            if (!cancel()) allowPending = false;
         }
         if (gap == null || !"pending".equals(gap.delivery())) return;
         long gen = c.binding().generation();
         long now = clock.getAsLong();
         String blocked = refusal(c, gap, now);
+        // A history-only callback after a crash cannot post, but must remember
+        // any denial it observes. Re-enabling a channel never replays old gaps.
+        if (blocked == null) {
+            String access = notice.availability();
+            if (!"ready".equals(access)) blocked = access;
+        }
         if (blocked != null) {
             store.suppressPending(gen, blocked, now);
             return;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { platform } from '../platform/ports'
+import { CGM_HISTORY_FORMAT, CGM_HISTORY_SOURCE } from '../cgm/juggluco'
 import { DAY, MAX_POINTS, type ArchivePoint } from './snapshot'
 
 interface Archive {
@@ -10,7 +11,11 @@ interface Archive {
 
 async function latest(owner: string): Promise<Archive> {
   const store = platform().storage
-  const list = (await store.listCgmSeries(owner)).sort((a, b) => b.lastAt - a.lastAt)
+  // Only the existing Stream contract may appear on another device. A recent
+  // local, manually mapped file must neither replace nor mask that series.
+  const list = (await store.listCgmSeries(owner))
+    .filter(item => item.source === CGM_HISTORY_SOURCE && item.format === CGM_HISTORY_FORMAT)
+    .sort((a, b) => b.lastAt - a.lastAt)
   const first = list[0]
   if (!first) return { owner, points: [] }
   // An equal timestamp on two sensors has no unambiguous "latest" value.
@@ -21,7 +26,8 @@ async function latest(owner: string): Promise<Archive> {
     { from: Math.max(0, first.lastAt - DAY + 1), to: first.lastAt + 1 },
     first.reference
   )
-  if (!history || history.samples.at(-1)?.measuredAt !== first.lastAt) return { owner, points: [], error: true }
+  if (!history || history.source !== first.source || history.format !== first.format ||
+      history.samples.at(-1)?.measuredAt !== first.lastAt) return { owner, points: [], error: true }
   return {
     owner,
     points: history.samples

@@ -67,6 +67,9 @@ const config: CapacitorConfig = {
   },
 
   android: {
+    // Capacitor записывает в logcat параметры вызова плагина, в том числе
+    // данные дневника и реквизиты канала. Запрещаем это и в отладочных APK.
+    loggingBehavior: 'none',
     /**
      * Отладка содержимого WebView через Chrome DevTools.
      *

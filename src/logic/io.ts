@@ -8,6 +8,7 @@ import { deviceMeasurementId } from '../db/store'
 import { normalizeRhythm } from './rhythm'
 import { platform } from '../platform/ports'
 import { csvCell } from './csv'
+import { hasSensorColumn } from '../cgm/linx-export'
 
 // ── экспорт ────────────────────────────────────────────────────────────────
 
@@ -359,7 +360,7 @@ export function parseCsv(text: string): ImportResult {
     throw new Error('Для истории Juggluco выберите профиль, затем откройте «Сахар» → «Импорт CGM из Juggluco» и выберите исходный TSV.')
   }
   if (/^\uFEFF?measured_at_utc,source_offset_minutes,sensor_minute,cgm_glucose,/.test(text)) {
-    throw new Error('Это отчёт из архива датчика. Для восстановления нужен исходный TSV. Откройте «Сахар» → «Импорт CGM из Juggluco».')
+    throw new Error('Это отчёт из архива датчика. Для восстановления нужен исходный TSV или CSV. Выберите способ импорта на экране «Сахар».')
   }
   const lines = csvRows(text)
   if (lines.length < 2) return { measurements: [], skipped: 0, medicines: [], regimens: [], labs: [], tombstones: [], settings: null }
@@ -370,6 +371,9 @@ export function parseCsv(text: string): ImportResult {
 
   const hasBp = columns.sys !== undefined && columns.dia !== undefined
   const hasGlucose = columns.mmol !== undefined
+  if ((!hasBp || hasGlucose) && hasSensorColumn(headers)) {
+    throw new Error('Таблица датчика не подходит для ручных замеров. Откройте «Сахар» → «Проверить файл LinX».')
+  }
   if (!hasBp && !hasGlucose) {
     throw new Error('В файле не нашлось ни давления, ни сахара — проверьте заголовки столбцов')
   }

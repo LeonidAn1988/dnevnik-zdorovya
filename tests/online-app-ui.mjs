@@ -1,8 +1,9 @@
 // Two isolated diaries on the local dev or release server, real encrypted relay, only synthetic records.
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 import { build } from 'esbuild'
 import { seed, settleAny } from '../tools/visual.mjs'
 import { createRelay } from '../tools/online-relay/server.mjs'
@@ -24,11 +25,13 @@ const fixture = await build({
   bundle: true,
   write: false,
 })
-const relay = createRelay({ origins: [origin], pollMs: 3000 })
+const ownerKey = randomBytes(16).toString('hex')
+const setupHash = createHash('sha256').update(ownerKey).digest('base64url')
+const relay = createRelay({ setupHash, origins: [origin], pollMs: 3000 })
 relay.listen(0, '127.0.0.1')
 await once(relay, 'listening')
 const endpoint = 'http://127.0.0.1:' + relay.address().port
-const browser = await chromium.launch()
+const browser = await (process.env.ONLINE_BROWSER === 'webkit' ? webkit : chromium).launch()
 const errors = []
 const evidence = process.env.ONLINE_EVIDENCE
 const shot = async (page, name) => {
@@ -132,7 +135,24 @@ async function panel(page) {
 async function pair(phone, pc) {
   await phone.locator('.online-panel input[type=url]').fill(endpoint)
   await phone.locator('.online-panel button[type=submit]').click()
+  await phone.getByText(/Сервер требует ключ владельца/).waitFor()
+  const key = phone.getByLabel('Ключ владельца сервера')
+  await key.fill(ownerKey)
+  await phone.locator('.online-panel input[type=url]').fill(endpoint + '/')
+  assert.equal(await key.inputValue(), '')
+  await key.fill(ownerKey)
+  await phone.locator('.online-panel button[type=submit]').click()
+  await phone.getByText('Показать код', { exact: true }).waitFor()
+  assert.equal(await phone.locator('.online-code').count(), 0)
+  await phone.getByText('Показать код', { exact: true }).click()
   const code = await phone.locator('.online-code').innerText()
+  assert.equal(
+    await phone.evaluate(
+      (k) => JSON.stringify([localStorage, sessionStorage, location.href]).includes(k),
+      ownerKey
+    ),
+    false
+  )
   assert.equal(code.length, 39)
   await phone.getByText('Скрыть код', { exact: true }).click()
   await pc.getByText('На компьютере', { exact: true }).click()
@@ -145,7 +165,10 @@ async function pair(phone, pc) {
   for (const page of [phone, pc]) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     assert.equal(
-      await page.evaluate((c) => JSON.stringify([localStorage, sessionStorage, location.href]).includes(c), code),
+      await page.evaluate(
+        (c) => JSON.stringify([localStorage, sessionStorage, location.href]).includes(c),
+        code
+      ),
       false
     )
   }
@@ -157,6 +180,7 @@ try {
   await phone.locator('section[aria-label="Архив датчика"]').waitFor()
   await panel(phone)
   await panel(pc)
+  await shot(phone, 'setup')
   await pair(phone, pc)
   console.log('OK · one-time pairing, archive from IndexedDB, profile filtering')
   await phone.evaluate(() => scrollTo(0, 0))

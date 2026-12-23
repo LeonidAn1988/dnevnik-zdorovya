@@ -273,6 +273,37 @@ final class CgmSyncTest implements CgmNotice, AutoCloseable {
         assert cancellations >= 3 && scheduled == 0;
     }
 
+    private void blockedWhileQueued() {
+        start(true);
+        live(0, 110);
+        assert tick(121).delivery().equals("submitted");
+        cancelWorks = false;
+        live(1, 122);
+        availability = "channel-disabled";
+        assert tick(133).delivery().equals("channel-disabled") && calls == 1;
+        // A failed cancellation of the old notice must still be retried.
+        assert scheduled == 60122;
+        reopen();
+        availability = "ready";
+        cancelWorks = true;
+        assert tick(134).delivery().equals("channel-disabled") && calls == 1 && scheduled == 0;
+        assert engine.journal(b, 1).get(0).attempted() == 0;
+
+        live(2, 135);
+        db.afterCommit = () -> { throw new IllegalStateException("before claim"); };
+        stale(() -> tick(146));
+        reopen();
+        // A history-only callback must observe the denial without attempting delivery.
+        availability = "denied";
+        now = 147;
+        push(3, point(106, "import"));
+        assert engine.journal(b, 1).get(0).delivery().equals("denied") && scheduled == 0;
+        availability = "ready";
+        assert tick(148).delivery().equals("denied") && calls == 1;
+        live(4, 149);
+        assert tick(160).delivery().equals("submitted") && calls == 2;
+    }
+
     private void finalCheck() {
         start(true);
         live(0, 110);
@@ -340,7 +371,7 @@ final class CgmSyncTest implements CgmNotice, AutoCloseable {
 
     public static void main(String[] args) throws java.io.IOException {
         if (!CgmSyncTest.class.desiredAssertionStatus()) throw new IllegalStateException("Enable assertions");
-        for (String name : List.of("batch", "gaps", "crash", "owner", "clock", "cancel", "permission", "midpage", "signals")) {
+        for (String name : List.of("batch", "gaps", "crash", "owner", "clock", "cancel", "blocked", "permission", "midpage", "signals")) {
             try (CgmSyncTest test = new CgmSyncTest(args[0], name)) {
                 switch (name) {
                     case "batch" -> test.batchAndRecovery();
@@ -349,6 +380,7 @@ final class CgmSyncTest implements CgmNotice, AutoCloseable {
                     case "owner" -> test.ownership();
                     case "clock" -> test.rollback();
                     case "cancel" -> test.retry();
+                    case "blocked" -> test.blockedWhileQueued();
                     case "permission" -> test.finalCheck();
                     case "midpage" -> test.midPageRevocation();
                     case "signals" -> test.sourceSignals();

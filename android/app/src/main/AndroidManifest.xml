@@ -1,21 +1,9 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <!--
-        allowBackup=false — намеренно, и это не мелочь.
-
-        При значении true Android сам, без спроса и без уведомления, отправляет
-        данные приложения в облако Google: и хранилище WebView с давлением,
-        сахаром и аптечкой, и файл резервной копии. Приложение при этом прямым
-        текстом обещает в настройках, что данные никуда не уходят. На этом же
-        обещании держится и правовой статус: пока данные не покидают устройство,
-        152-ФЗ на нас не распространяется — обработки с нашей стороны нет.
-
-        Автокопия Google шифруется ключом от блокировки экрана и посторонним не
-        видна, но устройство данные всё равно покидают. Обещание должно быть
-        правдой, а не приблизительной.
-
-        Взамен человеку остаётся ровно то, что он делает осознанно: копия
-        файлом, которую он сам отправляет туда, куда захочет.
+        Не включать автоматическое резервное копирование данных дневника.
+        Пользователь сам выбирает, когда сохранить файл или разрешить обмен
+        с другим устройством. Фоновая передача требует отдельного согласия.
     -->
     <!-- Кому система может отдать ссылку. Нужно с Android 11: без объявления
          приложение не видит ни браузеров, ни приложений аптек, и открыть
@@ -67,6 +55,14 @@
         <!-- Internal timer only. No external glucose broadcasts or notification listener. -->
         <receiver android:name=".cgm.CgmWakeReceiver" android:exported="false" />
 
+        <!-- Только на время явно включённого обмена. При закрытии задачи
+             передача заканчивается, после перезапуска не возобновляется. -->
+        <service
+            android:name=".OnlineService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -79,6 +75,8 @@
     <!-- Разрешения -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!--
         Bluetooth Low Energy: чтение измерений с тонометра.

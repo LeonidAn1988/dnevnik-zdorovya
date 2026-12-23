@@ -1,0 +1,47 @@
+[Unit]
+Description=Encrypted diary relay
+Requires=diary-relay.socket
+After=diary-relay.socket
+
+[Service]
+Type=exec
+DynamicUser=yes
+WorkingDirectory=/opt/diary-relay
+LoadCredential=verifier:/opt/diary-relay/verifier
+Environment=ONLINE_VERIFIER_FILE=%d/verifier
+Environment=ONLINE_ORIGINS=https://localhost,https://leonidan1988.github.io
+ExecStart=/opt/diary-relay/node --max-old-space-size=48 /opt/diary-relay/server.mjs
+Restart=on-failure
+RestartSec=5
+LimitCORE=0
+LimitNOFILE=512
+MemoryHigh=96M
+MemoryMax=128M
+MemorySwapMax=0
+CPUQuota=25%
+TasksMax=32
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/opt/planner -/etc/caddy -/var/lib/caddy
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectHostname=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @privileged @obsolete @debug
+SystemCallErrorNumber=EPERM

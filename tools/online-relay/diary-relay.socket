@@ -1,0 +1,10 @@
+[Unit]
+Description=Diary relay (local proxy only)
+
+[Socket]
+ListenStream=127.0.0.1:5210
+NoDelay=true
+Backlog=64
+
+[Install]
+WantedBy=sockets.target

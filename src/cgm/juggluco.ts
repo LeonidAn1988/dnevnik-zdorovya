@@ -1,5 +1,7 @@
 /** The uncalibrated Juggluco export schema shared by Stream and Scans. */
 export const CGM_HISTORY_SOURCE = 'juggluco-tsv' as const
+/** User-mapped tables are local archives, never a verified collector. */
+export const MAPPED_CGM_SOURCE = 'mapped-cgm' as const
 export const CGM_HISTORY_FORMAT = 1
 export const MAX_CGM_FILE_BYTES = 8 * 1024 * 1024
 const MAX_ROWS = 100_000
@@ -7,6 +9,7 @@ const MAX_ROWS = 100_000
 type Unit = 'mg/dL' | 'mmol/L'
 
 export interface CgmSample {
+  /** Sensor minute in a Stream file, UTC minute key for a mapped table. */
   minute: number
   measuredAt: number
   offsetMinutes: number
@@ -16,7 +19,7 @@ export interface CgmSample {
 }
 
 export interface CgmHistory {
-  source: typeof CGM_HISTORY_SOURCE
+  source: typeof CGM_HISTORY_SOURCE | typeof MAPPED_CGM_SOURCE
   format: typeof CGM_HISTORY_FORMAT
   sensor: string
   unit: Unit

@@ -28,6 +28,7 @@ export interface OnlineReader extends Channel {
 }
 
 const errors = {
+  setup: 'Сервер требует ключ владельца. Проверьте адрес и введите ключ из 32 знаков.',
   endpoint: 'Для связи укажите HTTPS-адрес сервера.',
   invite: 'Проверьте код и адрес сервера. Код действует пять минут и подходит для одного подключения.',
   revoked: 'Доступ к каналу закрыт. Подключите устройства заново.',
@@ -208,6 +209,7 @@ async function request(
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
     })
     if (response.status === 413 || response.status === 429) throw new OnlineError('limit')
+    if (response.status === 403 && verb === 'create') throw new OnlineError('setup')
     if (response.status === 401) throw new OnlineError('invalid')
     if (response.status === 410) throw new OnlineError(verb === 'join' ? 'invite' : 'revoked')
     if (!response.ok) throw new OnlineError(response.status === 409 ? 'conflict' : 'network')
@@ -225,15 +227,17 @@ async function request(
   }
 }
 
-export async function createChannel(address: string, signal?: AbortSignal) {
+export async function createChannel(address: string, signal?: AbortSignal, setupKey = '') {
   const endpoint = normalizeOnlineEndpoint(address)
+  const setup = setupKey.replace(/[\s-]/g, '').toLowerCase()
+  if (setup && !/^[a-f0-9]{32}$/.test(setup)) throw new OnlineError('setup')
   if (!globalThis.crypto?.subtle) throw new OnlineError('invalid')
   const code = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => CODE_CHARS[byte % 32]).join('')
   const { id, key } = await invitation(endpoint, code)
   const token = randomToken()
   // Avoid offering an already expired code after a slow round-trip.
   const started = Date.now()
-  const { ttl } = await request(endpoint, 'create', token, { id }, signal)
+  const { ttl } = await request(endpoint, 'create', token, setup ? { id, setup } : { id }, signal)
   if (!isCount(ttl) || ttl === 0 || ttl > 300_000) throw new OnlineError('invalid')
   const writer: OnlineWriter = {
     v: 1,

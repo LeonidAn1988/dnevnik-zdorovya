@@ -1,0 +1,18 @@
+sync.example.org {
+    request_body {
+        max_size 710KB
+    }
+    header {
+        -Server
+        Cache-Control "no-store"
+        Referrer-Policy "no-referrer"
+        X-Content-Type-Options "nosniff"
+    }
+    reverse_proxy 127.0.0.1:5210 {
+        header_up -Cookie
+        header_up -Referer
+        transport http {
+            response_header_timeout 28s
+        }
+    }
+}

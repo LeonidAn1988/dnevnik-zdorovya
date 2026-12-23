@@ -178,7 +178,7 @@ try {
 
     await open(page, 'Копии и восстановление')
     await measure(page, 'backup-default', profile)
-    await page.getByText(/Архив датчика Juggluco хранится отдельно/).waitFor()
+    await page.getByText(/Архив датчика хранится отдельно на устройстве.*исходные файлы TSV или CSV/).waitFor()
     const streamHeader = 'Sensorid\tnr\tUnixTime\tYYYY-mm-ddTHH:MM:SS\tTZ\tMin\tmg/dL\tRate\tChangeLabel'
     await page.locator('input[type="file"][accept*=".tsv"]').setInputFiles({
       name: 'stream.tsv', mimeType: 'text/tab-separated-values', buffer: Buffer.from(streamHeader),

@@ -1,6 +1,6 @@
 import { csvCell } from '../logic/csv'
 import { addDays } from '../logic/days'
-import type { CgmHistory, CgmSample } from './juggluco'
+import { CGM_HISTORY_SOURCE, type CgmHistory, type CgmSample } from './juggluco'
 
 const HEADERS = [
   'measured_at_utc', 'source_offset_minutes', 'sensor_minute', 'cgm_glucose', 'unit', 'source', 'source_format', 'profile',
@@ -17,7 +17,8 @@ export function cgmCsv(history: CgmHistory, context: {
   const from = new Date(period.from).toISOString()
   const to = new Date(period.to).toISOString()
   const rows = history.samples.map(sample => [
-    new Date(sample.measuredAt).toISOString(), sample.offsetMinutes, sample.minute,
+    new Date(sample.measuredAt).toISOString(), sample.offsetMinutes,
+    history.source === CGM_HISTORY_SOURCE ? sample.minute : null,
     sample.value, history.unit, history.source, history.format, profileName, reference, from, to, timeZone,
   ].map(csvCell).join(','))
   return '\uFEFF' + [HEADERS.join(','), ...rows].join('\r\n')

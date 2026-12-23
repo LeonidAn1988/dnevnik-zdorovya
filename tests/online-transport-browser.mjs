@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { build } from 'esbuild'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 import { createRelay } from '../tools/online-relay/server.mjs'
 
 const js = (
@@ -60,7 +60,9 @@ try {
     if (req.method === 'OPTIONS') preflights.add(req.headers.origin)
   })
   endpoint = await listen(relay)
-  browser = await chromium.launch({ args: ['--disable-background-networking', '--mute-audio'] })
+  browser = process.env.ONLINE_BROWSER === 'webkit'
+    ? await webkit.launch()
+    : await chromium.launch({ args: ['--disable-background-networking', '--mute-audio'] })
   const failures = []
   async function testPage(origin, phone) {
     const page = await browser.newPage({

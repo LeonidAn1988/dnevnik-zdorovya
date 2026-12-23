@@ -1,5 +1,8 @@
-import { startCgmMonitor, stepCgmMonitor, type CgmMonitorState } from './source-monitor'
-import type { CgmSourceEvent } from './source-state'
+import { startCgmMonitor, type CgmMonitorState } from './source-monitor'
+import {
+  advanceDemoRules, demoRules, respondDemoRules, type DemoRange, type DemoSide, type PreviewFrame,
+  type PreviewTicket,
+} from '../notifications/cgm-preview'
 
 // Fictional timeline and magnitudes for the local walkthrough only. These are
 // neither a source contract nor settings for the device or the real diary.
@@ -10,13 +13,14 @@ const VALUES = [5.6, 5.7, 5.9, 6.1, 6.2, 6.3, 6.2, 6.0, 5.9, 5.8, 5.6, 5.5, 5.4,
 
 type Preference = 'gap' | 'recovery'
 type Permission = 'allowed' | 'denied' | 'muted'
-type Notice = Preference | 'test'
+type Notice = Preference | 'test' | DemoSide
 
 export type DemoKind =
   | 'started' | 'waiting' | 'warming' | 'sample' | 'lost' | 'opened' | 'recovered' | 'missed' | 'backfill' | 'revoked' | 'ended'
   | 'gap-on' | 'gap-off' | 'recovery-on' | 'recovery-off'
   | 'permission-allowed' | 'permission-denied' | 'permission-muted'
   | 'preview-gap' | 'preview-recovery' | 'preview-test' | 'blocked-denied' | 'blocked-muted'
+  | 'range-on' | 'range-off' | `${'preview' | 'repeat' | 'ack' | 'pause'}-${DemoSide}`
   | 'dismissed' | 'skipped'
 
 type Suppressed = 'blocked-denied' | 'blocked-muted' | 'skipped'
@@ -30,7 +34,8 @@ export interface CgmDemo {
   readonly now: number
   readonly monitor: CgmMonitorState
   readonly firstAt: number | null
-  readonly status: ReturnType<typeof stepCgmMonitor>['status']
+  readonly status: ReturnType<typeof advanceDemoRules>['status']
+  readonly thresholds: ReturnType<typeof demoRules>
   readonly readings: readonly { readonly at: number; readonly value: number; readonly origin: 'live' | 'backfill' }[]
   readonly gap: boolean
   readonly preferences: Readonly<Record<Preference, boolean>>
@@ -45,6 +50,9 @@ export type CgmDemoAction =
       | 'restart' | 'test' | 'dismiss' | 'clear' | 'reset' }
   | { type: 'preference'; key: Preference; value: boolean }
   | { type: 'permission'; value: Permission }
+  | { type: 'range'; range: DemoRange | null }
+  | { type: 'simulate'; level: DemoSide | 'inside' }
+  | { type: 'ack' | 'pause'; ticket: PreviewTicket }
 
 function log(state: CgmDemo, event: SimpleKind | Suppression): CgmDemo {
   const id = state.sequence + 1
@@ -52,23 +60,34 @@ function log(state: CgmDemo, event: SimpleKind | Suppression): CgmDemo {
   return { ...state, sequence: id, events: [entry, ...state.events.slice(0, 99)] }
 }
 
-function preview(state: CgmDemo, kind: Notice): CgmDemo {
-  const cleared = { ...state, notice: null }
-  if (kind !== 'test' && !state.preferences[kind]) return log(cleared, { kind: 'skipped', signal: kind })
+function clearNotice(state: CgmDemo): CgmDemo {
+  const thresholds = state.thresholds?.ticket ? { ...state.thresholds, ticket: null } : state.thresholds
+  return { ...state, notice: null, thresholds }
+}
+
+function preview(state: CgmDemo, kind: Notice, repeat = false): CgmDemo {
+  const threshold = kind === 'lower' || kind === 'upper'
+  const cleared = threshold ? { ...state, notice: null } : clearNotice(state)
+  if ((kind === 'gap' || kind === 'recovery') && !state.preferences[kind]) {
+    return log(cleared, { kind: 'skipped', signal: kind })
+  }
   if (state.permission !== 'allowed') return log(cleared, { kind: `blocked-${state.permission}`, signal: kind })
-  return log({ ...state, notice: kind }, `preview-${kind}`)
+  return log({ ...cleared, notice: kind }, threshold && repeat ? `repeat-${kind}` : `preview-${kind}`)
 }
 
 /** Gap transitions originate only in the same monitor as the portable replay tests. */
-function advance(state: CgmDemo, now: number, frame?: CgmSourceEvent, kind?: SimpleKind): CgmDemo {
-  const { state: monitor, status, event } = stepCgmMonitor(state.monitor, now, frame)
+function advance(state: CgmDemo, now: number, frame?: PreviewFrame, kind?: SimpleKind): CgmDemo {
+  const { monitor, status, gap: event, thresholds, decision } =
+    advanceDemoRules(state, now, frame, state.permission === 'allowed')
   const readings = now === state.now ? state.readings : state.readings.filter(row => row.at >= now - WINDOW)
-  let next = { ...state, monitor, status, now, gap: monitor.open, readings }
+  const notice = state.thresholds?.ticket && !thresholds?.ticket ? null : state.notice
+  let next: CgmDemo = { ...state, monitor, status, now, gap: monitor.open, readings, thresholds, notice }
   if (kind) next = log(next, kind)
-  if (!event || event.kind === 'cancelled') return next
-  next = log({ ...next, notice: null }, event.kind)
-  if (event.kind === 'opened') return preview(next, 'gap')
-  if (event.kind === 'recovered') return preview(next, 'recovery')
+  if (event && event.kind !== 'cancelled') next = log({ ...next, notice: null }, event.kind)
+  // Keep the recovery in the journal when a single reading causes both events.
+  if (decision) return preview(next, decision.side, decision.repeat)
+  if (event?.kind === 'opened') return preview(next, 'gap')
+  if (event?.kind === 'recovered') return preview(next, 'recovery')
   return next // A missed timer is history, never a current warning.
 }
 
@@ -76,12 +95,15 @@ function reading(at: number, origin: 'live' | 'backfill') {
   return { at, origin, value: VALUES[((at - START) / MINUTE) % VALUES.length] }
 }
 
-function sample(state: CgmDemo, minutes = 1): CgmDemo {
+function sample(state: CgmDemo, minutes = 1, simulated?: number): CgmDemo {
   const now = state.now + minutes * MINUTE
+  const row = reading(now, 'live')
+  const value = simulated ?? row.value
   const next = advance(state, now, {
     kind: 'sample', binding: state.monitor.source.binding, origin: 'live', measuredAt: now, receivedAt: now,
+    unit: 'mmol/L', value, quality: 'valid', verified: true,
   }, 'sample')
-  return { ...next, firstAt: state.firstAt ?? now, readings: [...next.readings, reading(now, 'live')] }
+  return { ...next, firstAt: state.firstAt ?? now, readings: [...next.readings, { ...row, value }] }
 }
 
 export function demoWindowStart(state: CgmDemo): number | null {
@@ -98,10 +120,12 @@ function backfill(state: CgmDemo): CgmDemo {
     if (state.readings[index]?.at === at) {
       readings.push(state.readings[index++])
     } else {
+      const row = reading(at, 'backfill')
       next = advance(next, state.now, {
         kind: 'sample', binding: state.monitor.source.binding, origin: 'backfill', measuredAt: at, receivedAt: state.now,
+        unit: 'mmol/L', value: row.value, quality: 'valid', verified: false,
       })
-      readings.push(reading(at, 'backfill'))
+      readings.push(row)
     }
   }
   return next === state ? state : log({ ...next, readings }, 'backfill')
@@ -114,7 +138,7 @@ function begin(person: string, previous?: CgmDemo): CgmDemo {
   return log({
     person, now, monitor: startCgmMonitor(previous?.monitor ?? null, binding, now, 5 * MINUTE),
     status: 'waiting', firstAt: null, readings: [], gap: false, preferences: { gap: false, recovery: false },
-    permission: previous?.permission ?? 'allowed', notice: null,
+    permission: previous?.permission ?? 'allowed', notice: null, thresholds: null,
     events: previous?.events ?? [], sequence: previous?.sequence ?? 0,
   }, 'started')
 }
@@ -135,16 +159,38 @@ export function stepCgmDemo(state: CgmDemo, action: CgmDemoAction): CgmDemo {
   switch (action.type) {
     case 'reset': return createCgmDemo(state.person)
     case 'clear': return { ...state, events: [] }
-    case 'dismiss': return state.notice ? log({ ...state, notice: null }, 'dismissed') : state
+    case 'dismiss': return state.notice ? log(clearNotice(state), 'dismissed') : state
     case 'test': return preview(state, 'test')
     case 'permission':
       if (state.permission === action.value) return state
-      return log({ ...state, permission: action.value, notice: null }, `permission-${action.value}`)
+      return log({ ...clearNotice(state), permission: action.value }, `permission-${action.value}`)
     case 'restart': return terminal ? sample(begin(state.person, state)) : state
     case 'wait': return terminal ? log(begin(state.person, state), 'waiting') : state
   }
   if (terminal) return state
   switch (action.type) {
+    case 'range': {
+      const previous = state.thresholds?.range
+      if (previous?.lower === action.range?.lower && previous?.upper === action.range?.upper) return state
+      const thresholds = action.range && demoRules(state.monitor, action.range, state.sequence + 1)
+      if (action.range && !thresholds) return state
+      const notice = state.thresholds?.ticket ? null : state.notice
+      return log({ ...state, thresholds, notice }, thresholds ? 'range-on' : 'range-off')
+    }
+    case 'simulate': {
+      if (!state.thresholds) return state
+      const { lower, upper } = state.thresholds.range
+      const tenths = action.level === 'lower' ? lower * 10 - 1 : action.level === 'upper'
+        ? upper * 10 + 1 : Math.round((lower * 10 + upper * 10) / 2)
+      return sample(state, 1, tenths / 10)
+    }
+    case 'ack':
+    case 'pause': {
+      if (state.notice !== action.ticket.side || state.permission !== 'allowed') return state
+      const thresholds = respondDemoRules(state, state.now, action.ticket, action.type)
+      if (!thresholds) return state
+      return log({ ...state, thresholds, notice: null }, `${action.type}-${action.ticket.side}`)
+    }
     case 'warm': {
       if (state.status !== 'waiting') return state
       const at = state.now + MINUTE

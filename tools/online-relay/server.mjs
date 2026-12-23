@@ -5,6 +5,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/
@@ -53,6 +54,7 @@ function bounded(value, max) {
 }
 
 export function createRelay({
+  setupHash,
   origins = [
     'https://localhost', 'http://localhost:5199', 'http://127.0.0.1:5199',
     'https://localhost:5199', 'https://127.0.0.1:5199',
@@ -61,6 +63,8 @@ export function createRelay({
   inviteMs = 300_000, idleMs = 86_400_000, snapshotMs = 75_000, requestsPerMinute = 1_200,
 } = {}) {
   const allowed = new Set(origins.map(originAddress))
+  if (setupHash !== undefined && !token(setupHash)) throw new Error('Invalid setup verifier.')
+  const verifier = setupHash && Buffer.from(setupHash, 'base64url')
   if (!allowed.size) throw new Error('The allowed origin list cannot be empty.')
   bounded(maxChannels, 256)
   bounded(maxWaiters, 16)
@@ -72,6 +76,8 @@ export function createRelay({
   const channels = new Map()
   let windowStart = Date.now()
   let requests = 0
+  let revocations = 0
+  let uploads = 0
 
   // Forget ciphertext independently of the session. Keep the revision so a
   // delayed write cannot become current after the last snapshot expires.
@@ -121,6 +127,8 @@ export function createRelay({
       if (!allowed.has(origin)) return respond(res, 403)
       res.setHeader('Access-Control-Allow-Origin', origin)
     }
+    if (req.url === '/v1/healthz' && req.method === 'GET')
+      return respond(res, 200, { version: 1, protected: !!verifier })
     if (!ACTIONS.has(req.url)) return respond(res, 404)
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'POST')
@@ -132,13 +140,24 @@ export function createRelay({
     if (Date.now() - windowStart >= 60_000) {
       windowStart = Date.now()
       requests = 0
+      revocations = 0
     }
-    if (++requests > requestsPerMinute) return respond(res, 429)
+    const action = req.url.slice(4)
+    // Keep an independent budget for the owner's stop action even when
+    // ordinary requests exhaust the minute's allowance.
+    if (action === 'revoke' ? ++revocations > 120 : ++requests > requestsPerMinute) throw 429
     const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
     if (!token(bearer)) return respond(res, 401)
     const credential = digest(bearer)
-    const action = req.url.slice(4)
-    const body = await json(req, action === 'publish' ? MAX_ENCODED + 512 : 512)
+    const upload = action === 'publish'
+    if (upload && uploads >= 4) throw 429
+    if (upload) uploads++
+    let body
+    try {
+      body = await json(req, upload ? MAX_ENCODED + 512 : 512)
+    } finally {
+      if (upload) uploads--
+    }
     if (res.destroyed) return
     const { id } = body
     const now = Date.now()
@@ -147,6 +166,10 @@ export function createRelay({
     // All checks and writes from here to the response are synchronous. In
     // particular, two simultaneous joins cannot consume one invitation twice.
     if (action === 'create') {
+      // Only the owner can allocate a new channel. Neither the setup secret
+      // nor any channel credential belongs in a URL or access log.
+      if (verifier && (typeof body.setup !== 'string' || !/^[a-f0-9]{32}$/.test(body.setup) ||
+          !timingSafeEqual(digest(body.setup), verifier))) return respond(res, 403)
       if (channel) return respond(res, 409)
       if (channels.size >= maxChannels) return respond(res, 429)
       const created = {
@@ -224,8 +247,15 @@ export function createRelay({
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const origins = process.env.ONLINE_ORIGINS?.split(',').map(value => value.trim())
   const port = bounded(Number(process.env.ONLINE_PORT ?? 5210), 65535)
-  const server = createRelay({ origins })
-  server.listen(port, '127.0.0.1', () => {
+  const path = process.env.ONLINE_VERIFIER_FILE
+  if (!path && process.env.ONLINE_LOCAL_DEMO !== '1')
+    throw new Error('Set ONLINE_VERIFIER_FILE. Use ONLINE_LOCAL_DEMO=1 only for a local development server.')
+  const setupHash = path ? readFileSync(path, 'utf8').trim() : undefined
+  const inherited = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === '1'
+  if (inherited && !setupHash) throw new Error('Socket activation requires a verifier.')
+  const server = createRelay({ origins, setupHash, maxChannels: setupHash ? 8 : 32 })
+  if (inherited) server.listen({ fd: 3 })
+  else server.listen(port, '127.0.0.1', () => {
     console.log('Private diary relay listening on 127.0.0.1:' + port)
   })
 }

@@ -10,7 +10,7 @@ import{DEFAULT_SETTINGS,saveSettings,putMedicine}from'./src/db/store';
 window.committed=false;window.writes=0;window.failedReads=0;window.armed=false;window.rejectCourse=false;window.rejectMedicine=false;window.medicineCommitted=false;window.medicineWrites=0;
 installPlatform({...webPlatform,storage:{...webPlatform.storage,
  putRegimen:async(...args)=>{window.writes++;if(window.rejectCourse)await webPlatform.storage.deleteRegimen(args[0].id);await webPlatform.storage.putRegimen(...args);window.committed=true},
- putMedicine:async(...args)=>{if(window.rejectMedicine)await webPlatform.storage.deleteMedicine(args[0].id);await webPlatform.storage.putMedicine(...args);if(window.armed){window.medicineWrites++;window.medicineCommitted=true}},
+ saveMedicineEdit:async(...args)=>{if(window.rejectMedicine)await webPlatform.storage.deleteMedicine(args[0].id);const saved=await webPlatform.storage.saveMedicineEdit(...args);if(window.armed){window.medicineWrites++;window.medicineCommitted=true}return saved},
  allMedicines:async()=>{if(window.medicineCommitted){window.failedReads++;throw Error('Synthetic medicine read failure after commit')}return webPlatform.storage.allMedicines()},
  allRegimens:async()=>{if(window.committed){window.failedReads++;throw Error('Synthetic read failure after commit')}return webPlatform.storage.allRegimens()}
 }});

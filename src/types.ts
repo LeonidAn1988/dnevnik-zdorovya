@@ -144,6 +144,10 @@ export type QuantityUnit = 'piece' | 'sachet' | 'ml' | 'g' | 'drop' | 'dose' | '
 
 export interface Medicine {
   id: string
+  /** Hidden only on the stock shelf. Courses and reminders remain active. */
+  hidden?: boolean
+  /** Remaining amounts by expiry at leftAt. A legacy box is a single lot. */
+  stockLots?: { quantity: number; expires: number | null }[]
   /** Название с упаковки. */
   name: string
   /** Дозировка как написано на коробке: «5 мг», «10 мг/мл». Свободный текст: вариантов слишком много. */

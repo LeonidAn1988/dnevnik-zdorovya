@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import type { Medicine } from '../types'
+import type { Medicine, Regimen } from '../types'
 import {
   type Stock,
   addPack,
@@ -13,19 +13,28 @@ import {
   soonDaysOf,
   stageOn,
   formatCount,
+  historyTotal,
+  projectedLots,
+  stockOnDay,
+  monthToExpiry,
+  expiryToMonth,
+  setStockLots,
   timesOf,
 } from '../logic/medicines'
 import { instructionUrl } from '../logic/drugs'
 import { cleanTradeName, pharmacyLinks, searchEngineUrl } from '../logic/pharmacies'
 import { platform } from '../platform/ports'
-import { daysBetween } from '../logic/days'
+import { addDays, daysBetween } from '../logic/days'
+import { calendarDay } from '../logic/intakeState'
 import { plural } from '../logic/plural'
 import { describeEnd, describeSchedule } from '../logic/regimen'
 import { describeRhythm } from '../logic/rhythm'
 import { packUnit, unitsOf, doseUnit, toPackUnits } from '../logic/units'
 import { NumberField } from './NumberField'
+import { RemainingField, remainingError } from './RemainingField'
 import { MenuButton } from './Picker'
-import { Banner, BackBar } from './bits'
+import { Banner, BackBar, Field } from './bits'
+import { lotTotal, lotsOf } from '../logic/stockLots'
 import { PencilIcon, TrashIcon } from './icons'
 import { alertText, ALERT_TONE, KindTag, monthYear, substanceLabel, Supply } from './Medicines'
 
@@ -53,6 +62,7 @@ function Row({ label, value, note }: { label: string; value: React.ReactNode; no
 
 export function MedicineCard({
   stock,
+  linked,
   onBack,
   onSave,
   onDelete,
@@ -65,10 +75,11 @@ export function MedicineCard({
 }: {
   /** Коробка вместе с курсами, которые из неё принимают. */
   stock: Stock
+  linked: readonly Regimen[]
   onBack: () => void
   /** Отдаёт идентификатор коробки — карточке он не нужен, но подпись общая. */
-  onSave: (item: Medicine) => Promise<unknown>
-  onDelete: () => void
+  onSave: (item: Medicine, expected: Medicine) => Promise<unknown>
+  onDelete: (item: Medicine, reviewed: readonly Regimen[]) => Promise<void>
   /** Открыть курс приёма: `null` — завести новый на эту коробку. */
   onOpenRegimen?: (id: string | null) => void
   onEdit: () => void
@@ -97,31 +108,76 @@ export function MedicineCard({
    */
   const курс = приёмы[0]
   const [addingPack, setAddingPack] = useState(false)
+  const [newExpiry, setNewExpiry] = useState('')
   const [packValue, setPackValue] = useState(String(medicine.packSize ?? ''))
+  const packRef = useRef<HTMLInputElement>(null)
+  const [checkPack, setCheckPack] = useState(false)
+  const packAmount = Number(packValue.replace(',', '.'))
+  const invalidPack = !/^\d+(?:[.,]\d{1,2})?$/.test(packValue.trim()) || packAmount < 0.1 || packAmount > 500
+  const packError = invalidPack && (checkPack || packValue !== '') ? 'Укажите от 0,1 до 500, не более двух знаков после запятой.' : undefined
   const [editingLeft, setEditingLeft] = useState(editLeft)
+  const leftRef = useRef<HTMLInputElement>(null)
+  const [checkLeft, setCheckLeft] = useState(false)
   const [leftValue, setLeftValue] = useState(
     editLeft ? String(effectiveLeft(medicine, приёмы, Date.now()) ?? '') : String(medicine.left ?? ''),
   )
-  const [confirming, setConfirming] = useState(false)
+  const [confirming, setConfirming] = useState<{ box: Medicine; courses: readonly Regimen[] } | null>(null)
+  const [deleteError, setDeleteError] = useState('')
+  const leftBase = useRef(medicine)
+  const editableLots = () => (projectedLots(medicine, приёмы, Date.now()) ?? lotsOf(medicine)).map(lot => ({
+    value: String(Math.round(lot.quantity * 1e6) / 1e6), month: lot.expires === null ? '' : expiryToMonth(lot.expires), expires: lot.expires,
+  }))
+  const [lotDraft, setLotDraft] = useState(editableLots)
+  const lotRefs = useRef<(HTMLInputElement | null)[]>([])
   const [stockBusy, setStockBusy] = useState(false)
   const [stockError, setStockError] = useState<string | null>(null)
   const stockWriting = useRef(false)
-  const saveStock = async (next: () => Medicine) => {
+  const saveStock = async (next: () => Medicine, base = medicine) => {
     if (stockWriting.current) return false
     stockWriting.current = true
     setStockBusy(true)
     setStockError(null)
-    try { await onSave(next()); return true }
+    try { await onSave(next(), base); return true }
     catch (error) {
       setStockError(error instanceof Error ? error.message : 'Не удалось сохранить запас. Введённое число осталось в форме.')
       return false
     } finally { stockWriting.current = false; setStockBusy(false) }
   }
 
+  const remove = async () => {
+    if (!confirming || stockWriting.current) return
+    stockWriting.current = true
+    setStockBusy(true)
+    setDeleteError('')
+    try { await onDelete(confirming.box, confirming.courses) }
+    catch (error) {
+      setConfirming(null)
+      setDeleteError(error instanceof Error ? error.message : 'Удаление отменено. Проверьте аптечку.')
+    } finally { stockWriting.current = false; setStockBusy(false) }
+  }
+
+  const purchase = async (size?: number) => {
+    if (await saveStock(() => {
+      const expiry = newExpiry ? monthToExpiry(newExpiry) : null
+      if (newExpiry && expiry === null) throw new Error('Проверьте месяц и год на новой упаковке.')
+      return addPack(medicine, приёмы, Date.now(), size, expiry)
+    })) {
+      setAddingPack(false)
+      setNewExpiry('')
+      setEditingLeft(false)
+    }
+  }
+
   const now = Date.now()
   const { alert: shownAlert, showSupply, enough } = displayAlert(medicine, приёмы, now)
   const supply = supplyDays(medicine, приёмы, now)
   const left = effectiveLeft(medicine, приёмы, now)
+  const lots = projectedLots(medicine, приёмы, now)
+  const available = lots && lotTotal(lots, now)
+  const split = !!medicine.stockLots || available !== left
+  const [checkDate, setCheckDate] = useState('')
+  const date = checkDate ? new Date(checkDate + 'T00:00:00').getTime() : null
+  const forecast = date === null ? null : stockOnDay(medicine, приёмы, now, date)
   const estimated = isEstimated(medicine, приёмы, now)
   const perDay = курс ? perDayOf(курс, now) : null
 
@@ -165,7 +221,15 @@ export function MedicineCard({
           </span>
         </div>
 
-        <p><strong>{left === null ? 'Остаток не рассчитан' : `${estimated ? '≈ ' : ''}${formatCount(left)} ${packUnit(medicine)}`}</strong>{medicine.expires ? ` · годен до ${monthYear(medicine.expires)}` : ''}</p>
+        <p><strong>{left === null ? 'Остаток не рассчитан' : `${split ? 'Всего ' : ''}${estimated ? '≈ ' : ''}${formatCount(left)} ${packUnit(medicine)}`}</strong>{medicine.expires && !medicine.stockLots ? ` · годен по ${new Date(medicine.expires).getDate()} ${monthYear(medicine.expires)}` : ''}</p>
+        {split && available !== null && <p>Доступно сегодня <strong>{formatCount(available)} {packUnit(medicine)}</strong></p>}
+        {medicine.stockLots && <>
+          <ul>{(lots ?? lotsOf(medicine)).map(lot => <li key={String(lot.expires)}>
+            {formatCount(lot.quantity)} {packUnit(medicine)} · {lot.expires === null ? 'срок не указан' :
+              `${daysBetween(now, lot.expires) < 0 ? 'срок истёк' : 'годен по'} ${new Date(lot.expires).getDate()} ${monthYear(lot.expires)}`}
+          </li>)}</ul>
+          <p className="muted">Расчёт начинается с ближайшего срока годности. Просроченный остаток исключён. Упаковки без срока учитываются, проверьте дату на них.</p>
+        </>}
         {приёмы.some(c => !Number.isFinite(toPackUnits(c, 1))) && <Banner tone="warning">Проверьте единицы связанных курсов и число капель в 1 мл. Пока они несовместимы, прогноз остатка недоступен.</Banner>}
         {shownAlert && (
           <div className={`pill__alert pill__alert--${ALERT_TONE[shownAlert.kind]}`}>
@@ -178,14 +242,28 @@ export function MedicineCard({
         {/* Курс кончается раньше, чем запас: докупать нечего, и полоса запаса
             тут только пугала бы месячной меркой. */}
         {enough && курс && <div className="supply supply--ok">Хватит до конца курса</div>}
+        {left !== null && (medicine.stockLots || medicine.expires != null) && <details>
+          <summary>Проверить запас на дату</summary>
+          <Field label="Дата проверки">
+            <input type="date" min={calendarDay(now)} max={calendarDay(addDays(new Date(now), 3660).getTime())}
+              value={checkDate} onChange={event => setCheckDate(event.target.value)} />
+          </Field>
+          <p aria-live="polite">{!checkDate ? 'На будущую дату показан расчёт к началу дня по текущим курсам.' :
+            forecast ? `Всего ${formatCount(forecast.total)} ${packUnit(medicine)} · доступно ${formatCount(forecast.available)} ${packUnit(medicine)}` :
+              'Нет прогноза. Проверьте дату и расход по курсам.'}</p>
+        </details>}
 
         {курс && приёмы.length === 1 && onOpenRegimen && <button className="btn btn--primary" onClick={() => onOpenRegimen(курс.regimenId)}>Курс приёма</button>}
         <details style={{ marginTop: 'var(--space-4)' }}>
         <summary>Пополнить запас</summary>
+        <Field label="Годен до · новая упаковка">
+          <input type="month" value={newExpiry} onChange={event => setNewExpiry(event.target.value)} />
+        </Field>
+        <p className="muted">Если оставить поле пустым, срок новой упаковки будет неизвестен. Срок старой упаковки сохранится отдельно.</p>
         {left === null && medicine.left !== null && <p className="muted">Остаток не рассчитан. Проверьте единицы курсов или нажмите «Поправить остаток» и укажите общий запас после покупки.</p>}
         <div className="row row--stack" style={{ marginTop: 'var(--space-3)' }}>
           {medicine.packSize ? (
-            <button className="btn btn--primary" disabled={stockBusy || (left === null && medicine.left !== null)} onClick={() => void saveStock(() => addPack(medicine, приёмы, Date.now()))}>
+            <button className="btn btn--primary" disabled={stockBusy || (left === null && medicine.left !== null)} onClick={() => void purchase()}>
               Купил упаковку — {medicine.packSize} {packUnit(medicine)}
             </button>
           ) : null}
@@ -199,6 +277,7 @@ export function MedicineCard({
               // Размер подставляем привычный: чаще всего это поле открывают,
               // чтобы поменять 30 на 60, а не набрать число с нуля.
               if (!addingPack) setPackValue(String(medicine.packSize ?? ''))
+              setCheckPack(false)
               setEditingLeft(false)
               setAddingPack((open) => !open)
             }}
@@ -214,6 +293,9 @@ export function MedicineCard({
               // Поле заполняется при открытии редактора, а не при показе
               // карточки: остаток к этому моменту мог списаться расписанием.
               if (!editingLeft) setLeftValue(String(effectiveLeft(medicine, приёмы, Date.now()) ?? ''))
+              leftBase.current = medicine
+              setLotDraft(editableLots())
+              setCheckLeft(false)
               setAddingPack(false)
               setEditingLeft((open) => !open)
             }}
@@ -258,14 +340,15 @@ export function MedicineCard({
             className="pill__left-edit"
             onSubmit={async (event) => {
               event.preventDefault()
-              const parsed = Number(packValue.replace(',', '.'))
-              if (!Number.isFinite(parsed) || parsed <= 0 || (left === null && medicine.left !== null)) return
-              if (await saveStock(() => addPack(medicine, приёмы, Date.now(), parsed))) setAddingPack(false)
+              if (invalidPack) { setCheckPack(true); packRef.current?.focus(); return }
+              await purchase(packAmount)
             }}
           >
             <div style={{ maxWidth: 170 }}>
               <NumberField
                 label={unitsOf(medicine).packLabel}
+                inputRef={packRef}
+                error={packError}
                 value={packValue}
                 onChange={setPackValue}
                 min={0.1}
@@ -294,24 +377,37 @@ export function MedicineCard({
             onSubmit={async (event) => {
               event.preventDefault()
               const parsed = Number(leftValue.replace(',', '.'))
-              if (!leftValue.trim() || !Number.isFinite(parsed) || parsed < 0) { setStockError('Укажите остаток числом от 0. Пустое поле не означает ноль.'); return }
-              if (await saveStock(() => setLeft(medicine, parsed, Date.now()))) setEditingLeft(false)
+              if (leftBase.current.stockLots) {
+                const invalid = lotDraft.findIndex(lot => remainingError(lot.value, true))
+                if (invalid >= 0) { setCheckLeft(true); lotRefs.current[invalid]?.focus(); return }
+                if (await saveStock(() => setStockLots(leftBase.current, lotDraft.map(lot => ({
+                  quantity: Number(lot.value.replace(',', '.')),
+                  expires: lot.expires !== null && expiryToMonth(lot.expires) === lot.month ? lot.expires : monthToExpiry(lot.month),
+                })), Date.now()), leftBase.current)) setEditingLeft(false)
+                return
+              }
+              if (remainingError(leftValue, true)) {
+                setCheckLeft(true)
+                setStockError(null)
+                leftRef.current?.focus()
+                return
+              }
+              if (await saveStock(() => setLeft(leftBase.current, parsed, Date.now()), leftBase.current)) setEditingLeft(false)
             }}
           >
-            <div style={{ maxWidth: 170 }}>
-              <NumberField
-                label="Сколько осталось"
-                value={leftValue}
-                onChange={setLeftValue}
-                min={0}
-                decimals={2}
-                step={0.1}
-                max={999}
-                start={30}
-                size="compact"
-                autoFocus
-              />
-            </div>
+            {leftBase.current.stockLots ? lotDraft.map((lot, index) => <div key={index} className="stack">
+              <RemainingField label={`Партия ${index + 1} · осталось`} value={lot.value} unit={packUnit(leftBase.current)}
+                onChange={value => setLotDraft(current => current.map((row, i) => i !== index ? row :
+                  { ...row, value: typeof value === 'string' ? value : value(row.value) }))}
+                inputRef={node => { lotRefs.current[index] = node }} error={remainingError(lot.value, checkLeft)} autoFocus={index === 0} />
+              <Field label={`Партия ${index + 1} · годен до`}>
+                <input type="month" value={lot.month} onChange={event => {
+                  const month = event.target.value
+                  setLotDraft(current => current.map((row, i) => i === index ? { ...row, month } : row))
+                }} />
+              </Field>
+            </div>) : <RemainingField label="Сколько осталось" value={leftValue} onChange={setLeftValue}
+              inputRef={leftRef} error={remainingError(leftValue, checkLeft)} autoFocus />}
             <div className="row">
               <button type="submit" disabled={stockBusy} className="btn btn--primary btn--sm">
                 Сохранить
@@ -349,7 +445,7 @@ export function MedicineCard({
           {схема && <Row label="Как принимать" value={схема} />}
           {/* `== null` ловит и `undefined`: у коробки, пришедшей из копии или
               слияния, поля может не быть вовсе, и `monthYear` печатал «undefined NaN». */}
-          <Row label="Годен до" value={medicine.expires == null ? '' : monthYear(medicine.expires)} />
+          <Row label="Годен по" value={medicine.stockLots ? 'Разные сроки по партиям' : medicine.expires == null ? '' : `${new Date(medicine.expires).getDate()} ${monthYear(medicine.expires)}`} />
         </dl>
         {приёмы.length > 1 && onOpenRegimen && <div className="stack">{приёмы.map(c => <button key={c.regimenId} className="btn" onClick={() => onOpenRegimen(c.regimenId)}>{people.length > 1 ? `${people.find(p => p.id === c.person)?.name || 'Без имени'} · ` : ''}{describeSchedule(timesOf(c, now), describeRhythm(c.rhythm), perDayOf(c, now))} · {describeEnd(c, now) || 'без срока'}</button>)}</div>}
         <details style={{ marginTop: 'var(--space-4)' }}>
@@ -452,6 +548,11 @@ export function MedicineCard({
               дела: у коробки без курса её заводят, у коробки с курсом —
               правят. Прекратить приём можно там же: курс кончился, а пачка
               осталась в шкафу, и выбрасывать её незачем. */}
+          {deleteError && <p role="alert">{deleteError}</p>}
+          <button type="button" className="btn" disabled={stockBusy} onClick={async () => {
+            if (await saveStock(() => ({ ...medicine, hidden: !medicine.hidden }))) onBack()
+          }}>{medicine.hidden ? 'Вернуть в запасы' : 'Скрыть из запасов'}</button>
+          <span className="muted">Скрытие сохраняет курсы, историю и напоминания. Вернуть препарат можно через «Показать скрытые».</span>
           {confirming ? (
             <>
               {/* «Отмена» занимает место, где только что была кнопка
@@ -460,15 +561,25 @@ export function MedicineCard({
                   медленном телефоне — стирало препарат без единого вопроса.
                   Опасное действие обязано переехать, а не подставиться под
                   палец. */}
-              <button className="btn" onClick={() => setConfirming(false)}>
+              <button className="btn" disabled={stockBusy} onClick={() => setConfirming(null)}>
                 Отмена
               </button>
-              <button className="btn btn--danger" onClick={onDelete}>
+              <div role="alert">
+                <strong>«{confirming.box.name}» будет удалён из общей аптечки.</strong>
+                {confirming.courses.length > 0 && <>
+                  <p>Удалятся курсы и все отметки. Напоминания прекратятся.</p>
+                  <ul>{confirming.courses.map((row, index) => <li key={row.id}>
+                    {people.find(person => person.id === row.person)?.name || 'Без имени'} · курс {index + 1} · отметок {historyTotal(row).taken + (row.taken?.length ?? 0)}
+                  </li>)}</ul>
+                </>}
+                <p>Отменить удаление нельзя. При синхронизации оно затронет и другие устройства.</p>
+              </div>
+              <button className="btn btn--danger" disabled={stockBusy} onClick={remove}>
                 Удалить насовсем
               </button>
             </>
           ) : (
-            <button className="btn btn--danger" onClick={() => setConfirming(true)}>
+            <button className="btn btn--danger" disabled={stockBusy} onClick={() => { setDeleteError(''); setConfirming({ box: medicine, courses: linked }) }}>
               <TrashIcon />
               Удалить из аптечки
             </button>

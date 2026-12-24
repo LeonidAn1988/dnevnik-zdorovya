@@ -2,6 +2,7 @@ import { historyState, intakeStates, mergeHistoryState, mergeIntakeStates, parse
 import type { GlucoseContext, LabTest, Measurement, Medicine, QuantityUnit, Person, Regimen, Settings, Tombstone } from '../types'
 import type { LegacyMedicine } from './split'
 import { normalizeTimes } from './medicines'
+import { readLots } from './stockLots'
 import { splitBoxes } from './split'
 import { familyUnset, hasSharedStableProfile, MAX_PEOPLE, sameLegacyFamily } from './people'
 import { deviceMeasurementId } from '../db/store'
@@ -502,6 +503,8 @@ function parseMedicines(raw: unknown): LegacyMedicine[] {
       supplyWarningDays: optionalNumber(m.supplyWarningDays) ?? undefined,
       expiryWarningDays: optionalNumber(m.expiryWarningDays) ?? undefined,
       manualDeductions: deductions(m.manualDeductions),
+      hidden: typeof m.hidden === 'boolean' ? m.hidden : undefined,
+      stockLots: readLots(m.stockLots, optionalNumber(m.left)),
       stockLedgerVersion: m.stockLedgerVersion === 2 ? 2 : undefined,
       left: optionalNumber(m.left),
       // `?? undefined`, как у соседей: `null` здесь значил бы «поле есть», и

@@ -30,6 +30,7 @@
 import { historyState, intakeStates, mergeHistoryState, mergeIntakeStates, projectIntakes } from './intakeState'
 import { hasSharedStableProfile, MAX_PEOPLE, redirectPerson, sameLegacyFamily } from './people'
 import { stockUnitOf } from './units'
+import { consumeLots, lotsOf, snapshotLots } from './stockLots'
 import type { LabResult, LabTest, Measurement, Medicine, Person, Regimen, Tombstone } from '../types'
 
 /** Что было в дневнике до слияния. */
@@ -162,7 +163,11 @@ export function mergeMedicine(своя: Medicine, чужая: Medicine): { next:
   const чужоеПодтверждение = чужая.leftAt ?? 0
   const остатокЧужой = своя.stockUpdatedAt !== undefined && чужая.stockUpdatedAt !== undefined && своя.stockUpdatedAt !== чужая.stockUpdatedAt
     ? чужая.stockUpdatedAt > своя.stockUpdatedAt
-    : чужоеПодтверждение > своёПодтверждение
+    // У старой карточки версии запаса ещё нет. Правка только срока годности
+    // не меняет момент пересчёта, но тоже должна дойти до второго устройства.
+    : чужоеПодтверждение !== своёПодтверждение
+      ? чужоеПодтверждение > своёПодтверждение
+      : (чужая.stockUpdatedAt ?? 0) > (своя.stockUpdatedAt ?? 0)
   const источникОстатка = остатокЧужой ? чужая : своя
   // Независимые отметки наперёд уменьшают запас ещё до планового времени.
   // Их нельзя потерять, выбирая только более поздний снимок коробки.
@@ -172,6 +177,7 @@ export function mergeMedicine(своя: Medicine, чужая: Medicine): { next:
     своя.stockUpdatedAt === чужая.stockUpdatedAt &&
     stockUnitOf(своя) === stockUnitOf(чужая)
   let left = источникОстатка.left
+  const lots = источникОстатка.stockLots ? lotsOf(источникОстатка) : null
   let manualDeductions = источникОстатка.manualDeductions
   if (общийЗапас) {
     const merged = { ...manualDeductions }
@@ -183,7 +189,9 @@ export function mergeMedicine(своя: Medicine, чужая: Medicine): { next:
       const plannedAt = Number(key.split(':').at(-1))
       const полныйЖурнал = своя.stockLedgerVersion === 2 && чужая.stockLedgerVersion === 2
       if (left !== null && left !== undefined && (полныйЖурнал || plannedAt > (источникОстатка.leftAt ?? 0))) {
-        left = Math.max(0, Math.round((left - Math.max(0, amount - previous)) * 1e6) / 1e6)
+        const additional = Math.max(0, amount - previous)
+        if (lots) consumeLots(lots, additional, plannedAt)
+        else left = Math.max(0, Math.round((left - additional) * 1e6) / 1e6)
       }
     }
     if (Object.keys(merged).length) manualDeductions = Object.fromEntries(Object.entries(merged).sort(([a], [b]) => a.localeCompare(b)))
@@ -196,7 +204,11 @@ export function mergeMedicine(своя: Medicine, чужая: Medicine): { next:
 
   const next: Medicine = {
     ...свежее,
-    left,
+    ...(lots ? snapshotLots(lots, источникОстатка.leftAt ?? 0) : {
+      left,
+      stockLots: undefined,
+      expires: свежее.stockLots || источникОстатка.stockUpdatedAt !== свежее.stockUpdatedAt ? источникОстатка.expires : свежее.expires,
+    }),
     leftAt: источникОстатка.leftAt,
     stockUnit: источникОстатка.stockUnit,
     form: источникОстатка.stockUnit ? свежее.form : источникОстатка.form,

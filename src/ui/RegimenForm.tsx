@@ -5,14 +5,18 @@ import type { DoseStage, IntakeSlot, Medicine, Person, Regimen, Rhythm } from '.
 import { formatTime, normalizeTimes, parseTime, stageOn, courseEndDay } from '../logic/medicines'
 import { normalizeRhythm } from '../logic/rhythm'
 import { distinctName } from '../logic/people'
-import { daysLeftOf, describeEnd, endsAfter, formatDay, lengthOf, regimenFinished } from '../logic/regimen'
+import { daysLeftOf, describeEnd, endsAfter, formatDay, lengthOf, regimenFinished, sameCourseMedicine } from '../logic/regimen'
+import { hasCoursePast, previewDays, previewText, rhythmAtStart, scheduleChanged, splitSchedule } from '../logic/courseEdit'
+import { addDays, startOfDay } from '../logic/days'
+import { plural } from '../logic/plural'
 import { unitsOf, doseUnit, doseUnitOf, stockUnitOf, UNIT_LABELS } from '../logic/units'
 import { NumberField } from './NumberField'
+import { revealEditorField } from './editorFocus'
 import { Banner, Field } from './bits'
 import { CourseMedicinePicker } from './CourseMedicinePicker'
 import { CourseMedicineDialog } from './CourseMedicineDialog'
 import { RhythmPicker } from './RhythmPicker'
-import { describeRhythm, describeUpcoming } from '../logic/rhythm'
+import { describeRhythm } from '../logic/rhythm'
 
 /**
  * Курс приёма отдельным экраном.
@@ -45,6 +49,13 @@ type Presets = { time: string; title: string }[]
 
 function presetsOf(slots: IntakeSlot[]): Presets {
   return slots.map((slot) => ({ time: slot.time, title: slot.title }))
+}
+
+// Введённое время уже входит в назначение, даже если человек сразу нажмёт
+// «Сохранить». До подтверждения записи поле остаётся частью черновика.
+function withTypedTime(times: string[], typed?: string): string[] {
+  const parsed = typed ? parseTime(typed) : null
+  return parsed === null ? times : normalizeTimes([...times, formatTime(parsed)])
 }
 
 /**
@@ -111,7 +122,8 @@ function TimePicker({
         </button>
       </div>
 
-      {times.length === 0 && (
+      {custom && parseTime(custom) !== null && <p className="muted" role="status">Время {custom} войдёт в расписание при сохранении.</p>}
+      {times.length === 0 && !custom && (
         <p className="muted" style={{ margin: 'var(--space-2) 0 0' }}>
           {stage ? 'Выберите хотя бы одно время для этого этапа.' : 'Время не выбрано — напоминаний не будет. Расход тогда считается по полю «В день» ниже.'}
         </p>
@@ -164,7 +176,7 @@ export function RegimenForm({
   people: Person[]
   /** Кто выбран сейчас — ему и достаётся новый курс. */
   activePerson: string
-  onSave: (next: Regimen) => Promise<void>
+  onSave: (next: Regimen, medicine: Medicine, continuation?: Regimen) => Promise<void>
   /** Убрать курс совсем. Нет — курс новый, убирать нечего. */
   onStop?: () => Promise<void>
   onCancel: () => void
@@ -178,7 +190,10 @@ export function RegimenForm({
   const initial = regimen ?? template
   const draftKey = `regimen:${regimen ? `existing:${regimen.id}` : repeatFromId ? `repeat:${repeatFromId}` : `new:${activePerson}:${medicineId ?? 'choose'}`}`
   const draft = useFormDraft(draftKey, initial ?? null)
-  const [кому, setКому] = draft.field('кому', initial?.person || activePerson)
+  const сегодня = Date.now()
+  const locked = regimen && hasCoursePast(regimen, сегодня)
+  const [chosenPerson, setКому] = draft.field('кому', initial?.person || activePerson)
+  const кому = locked ? regimen.person : chosenPerson
   // После семейного обмена в черновике может остаться отсутствующий человек.
   // Даже если остался всего один профиль, переназначать ему курс без выбора нельзя.
   const владелец = people.find(p => p.id === кому)
@@ -189,18 +204,36 @@ export function RegimenForm({
   }, [кому, onOwnerChange])
   const [medicineQuery, setMedicineQuery] = draft.field('medicineQuery', '')
   const [addedMedicine, setAddedMedicine] = useState(false)
-  const [лекарство, setЛекарство] = draft.field('лекарство', initial?.medicineId ?? medicineId ?? '')
+  const [chosenMedicine, setЛекарство] = draft.field('лекарство', initial?.medicineId ?? medicineId ?? '')
+  const лекарство = locked ? regimen.medicineId : chosenMedicine
   const [scheduleMode, setScheduleMode] = draft.field<'scheduled' | 'as-needed'>('scheduleMode', initial && !(initial.times?.length || initial.plan?.length) ? 'as-needed' : 'scheduled')
   const [savedTimes, setTimes] = draft.field<string[]>('times', normalizeTimes(initial?.times ?? []))
   const [customTime, setCustomTime] = draft.field('customTime', '')
   const [stageCustomTimes, setStageCustomTimes] = draft.field<string[]>('stageCustomTimes', [])
   const [perTime, setPerTime] = draft.field('perTime', String(initial?.perTime ?? 1))
-  const [rhythm, setRhythm] = draft.field<Rhythm | undefined>('rhythm', normalizeRhythm(initial?.rhythm))
+  const [rawRhythm, setRhythm] = draft.field<Rhythm | undefined>('rhythm', normalizeRhythm(initial?.rhythm))
+  const [cycleAnchor, setCycleAnchor] = draft.field<number | null>('cycleAnchor', null)
   const [mealMinutes, setMealMinutes] = draft.field('mealMinutes', String(initial?.mealMinutes ?? ''))
   const [meal, setMeal] = draft.field<Regimen['meal']>('meal', initial?.meal)
-  const times = scheduleMode === 'scheduled' ? savedTimes : []
   const [savedPlan, setPlan] = draft.field<DoseStage[]>('plan', initial?.plan ?? [])
   const plan = scheduleMode === 'scheduled' ? savedPlan : []
+  const times = scheduleMode === 'scheduled' ? (plan.length ? savedTimes : withTypedTime(savedTimes, customTime)) : []
+  const submittedPlan = plan.map((stage, i) => stageCustomTimes[i]
+    ? { ...stage, times: withTypedTime(stage.times ?? times, stageCustomTimes[i]) } : stage)
+  const stages = useRef<HTMLDetailsElement>(null)
+  const stageToFocus = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const index = stageToFocus.current
+    stageToFocus.current = null
+    if (index === null || !stages.current) return
+    const field = stages.current.querySelector<HTMLElement>(
+      index < 0 ? 'summary' : `[data-stage-dose="${index}"]`,
+    )
+    if (field) {
+      field.focus({ preventScroll: true })
+      revealEditorField(field)
+    }
+  }, [plan.length])
   const [autoDeduct, setAutoDeduct] = draft.field('autoDeduct', initial?.autoDeduct ?? false)
   const [perDay, setPerDay] = draft.field('perDay',
     initial?.perDay !== null && initial?.perDay !== undefined ? String(initial.perDay).replace('.', ',') : '',
@@ -210,7 +243,6 @@ export function RegimenForm({
   const [startedMonth, setStartedMonth] = draft.field('startedMonth', dateValue(initial?.planFrom ?? initial?.startedAt ?? initial?.since ?? Math.min(Date.now(), initial?.endsAt ?? Date.now())))
   const fromDate = new Date(`${startedMonth}T00:00:00`).getTime()
 
-  const сегодня = Date.now()
   const окончен = regimen ? regimenFinished(regimen, сегодня, stageOn(regimen, сегодня)) : false
   const осталось = regimen ? daysLeftOf(regimen, сегодня) : null
   // New/archived courses use full length from their first day. Active courses
@@ -246,11 +278,20 @@ export function RegimenForm({
     setBusy(true)
     setError(null)
     try { await onStop(); draft.clear() }
-    catch { setError('Не удалось прекратить приём. Попробуйте ещё раз — история сохранена.') }
+    catch (caught) { setError('Не удалось прекратить приём. ' + (caught instanceof Error ? caught.message : 'История сохранена.')) }
     finally { writing.current = false; setBusy(false) }
   }
 
   const коробка = medicines.find((m) => m.id === лекарство)
+  // Снимок живёт с черновиком, включая уход с экрана и повторное открытие.
+  // Перерисовка после семейного обмена не означает выбор нового препарата.
+  const [pickedBox, setPickedBox] = draft.field<Medicine | undefined>('pickedBox', undefined)
+  useLayoutEffect(() => {
+    // Снимок сам по себе не правка. После сохранения или сброса он не должен
+    // создавать пустой черновик, конфликтующий со следующим открытием курса.
+    if (draft.hasChanges && !pickedBox && коробка) setPickedBox({ ...коробка })
+  }, [draft.hasChanges, pickedBox, коробка, setPickedBox])
+  const boxChanged = !!pickedBox && (!коробка || !sameCourseMedicine(pickedBox, коробка))
   // Единицы зависят от формы выпуска: у капель приём в каплях, а не в штуках,
   // и подпись поля обязана это говорить.
   const [courseUnit, setCourseUnit] = draft.field('courseUnit', initial?.doseUnit)
@@ -262,11 +303,37 @@ export function RegimenForm({
     return raw.trim() === '' || !Number.isFinite(value) ? null : value
   }
 
+  const nextSchedule: Regimen = {
+    id: regimen?.id ?? '', person: кому, medicineId: лекарство,
+    startedAt: fromDate, planFrom: fromDate, perDay: numberOrNull(perDay), doseUnit: selectedUnit,
+    autoDeduct: autoDeduct || undefined,
+    times: times.length ? times : undefined,
+    perTime: times.length ? Number(perTime.replace(',', '.')) || 1 : undefined,
+    rhythm: times.length || plan.length ? normalizeRhythm(rawRhythm) : undefined,
+    plan: plan.length ? submittedPlan : undefined,
+    meal: times.length || plan.length ? meal : undefined,
+    mealMinutes: meal === 'before' || meal === 'after' ? Number(mealMinutes) || undefined : undefined,
+  }
+  const changed = locked && scheduleChanged({
+    ...regimen, doseUnit: regimen.doseUnit ?? doseUnitOf(коробка ?? {}),
+  }, nextSchedule, сегодня)
+  const period = changed && !окончен && regimen.stoppedAt === undefined
+  const tomorrow = addDays(new Date(сегодня), 1).getTime()
+  const [effectiveDay, setEffectiveDay] = draft.field('effectiveDay', dateValue(tomorrow))
+  const start = period ? new Date(effectiveDay + 'T00:00:00').getTime() : fromDate
+  // При неизменном ритме действующего назначения сохраняем его фазу.
+  const rhythm = rhythmAtStart(nextSchedule.rhythm, cycleAnchor ?? (regimen && period ? start : initialStart), start)
+  const finalEnd = plan.length ? courseEndDay({ plan, planFrom: start }) ?? undefined : endsAt ?? undefined
+  const proposed: Regimen = { ...nextSchedule, startedAt: start, planFrom: start, rhythm, endsAt: finalEnd }
+  const days = Number.isFinite(start) && scheduleMode === 'scheduled' && !окончен &&
+    (rhythm || period || plan.length) && (times.length || plan.length) ? previewDays(proposed, сегодня) : null
+  const upcoming = days ? previewText(days) : undefined
+
   async function submit(event: React.FormEvent) {
     event.preventDefault()
     if (writing.current) return
-    if (draft.conflict || !владелец) return
-    if (medicineQuery.trim()) {
+    if (draft.conflict || boxChanged || !владелец) return
+    if (!locked && medicineQuery.trim()) {
       setError('Выберите препарат из результатов поиска или очистите поиск, чтобы оставить прежний выбор.')
       return
     }
@@ -286,7 +353,7 @@ export function RegimenForm({
       setError('Укажите положительную дозу за один приём.')
       return
     }
-    if (plan.some((s, i) => !Number.isFinite(s.perTime) || s.perTime < 0 || (s.days === null ? i !== plan.length - 1 : !Number.isInteger(s.days) || s.days <= 0) || !normalizeTimes(s.times ?? times).length)) {
+    if (submittedPlan.some((s, i) => !Number.isFinite(s.perTime) || s.perTime < 0 || (s.days === null ? i !== plan.length - 1 : !Number.isInteger(s.days) || s.days <= 0) || !normalizeTimes(s.times ?? times).length)) {
       setError('У каждого этапа выберите время и целое число дней. Без срока может быть только последний этап.')
       return
     }
@@ -302,10 +369,27 @@ export function RegimenForm({
       setError(`Укажите срок курса: целое число дней от 1 до ${maxDays}.`)
       return
     }
-    const finalEnd = plan.length ? courseEndDay({ plan, planFrom: fromDate }) ?? undefined : endsAt ?? undefined
     const previousEnd = regimen ? courseEndDay(regimen) : null
     if (окончен && !прекращён && (finalEnd === undefined || (previousEnd !== null && finalEnd > previousEnd) || !regimenFinished({ ...regimen!, endsAt: finalEnd, plan, planFrom: fromDate }, сегодня, stageOn({ plan, planFrom: fromDate }, сегодня)))) {
       setError('Этот курс уже завершён. Для нового приёма нажмите «Повторить курс» — история и перерыв сохранятся.')
+      return
+    }
+    if (changed && !period) {
+      setError(окончен ? 'Этот курс уже завершён. Чтобы изменить схему, нажмите «Повторить курс».'
+        : 'Для курса уже задан следующий период. Откройте его, чтобы изменить схему.')
+      return
+    }
+    if (regimen && (окончен || regimen.stoppedAt !== undefined) && finalEnd !== regimen.endsAt &&
+        (previousEnd === null || (finalEnd !== undefined && finalEnd < previousEnd))) {
+      setError('Такой срок изменит уже прошедшие приёмы. Сохраните прежний срок.')
+      return
+    }
+    if (period && (!Number.isFinite(start) || start < startOfDay(Date.now()) || (finalEnd !== undefined && start > finalEnd))) {
+      setError('Начало новой схемы должно попадать в срок курса, начиная с сегодняшнего дня.')
+      return
+    }
+    if (days && !days.length && (period || !regimen || changed)) {
+      setError(previewText(days))
       return
     }
     if (guided && !reviewing) { setError(null); onReview?.(); return }
@@ -314,44 +398,21 @@ export function RegimenForm({
     setError(null)
     try {
       const scheduleVersion = Math.max(Date.now(), (regimen?.scheduleUpdatedAt ?? regimen?.updatedAt ?? 0) + 1, (regimen?.bindingUpdatedAt ?? 0) + 1)
-      await onSave({
+      const next = {
         ...regimen,
+        ...proposed,
+        // У старых записей без даты начало отсчитывается по первой отметке.
+        // Не сужаем прошлый период до сегодняшнего дня при правке, например, еды.
+        ...locked && { startedAt: regimen.startedAt, planFrom: regimen.planFrom },
         legacySchedule: undefined,
         scheduleUpdatedAt: scheduleVersion,
         bindingUpdatedAt: scheduleVersion,
-        id: regimen?.id ?? '',
-        medicineId: коробка.id,
-        person: владелец.id,
-        perDay: numberOrNull(perDay),
-        startedAt: fromDate,
-        doseUnit: selectedUnit,
-        mealMinutes: meal === 'before' || meal === 'after' ? Number(mealMinutes) || undefined : undefined,
-        autoDeduct: autoDeduct || undefined,
-        times: times.length > 0 ? times : undefined,
-        perTime: times.length > 0 ? Number(perTime.replace(',', '.')) || 1 : undefined,
-        // Ритм без расписания бессмыслен: принимать «через день по
-        // потребности» не значит ничего, и считать по такому курсу нечего.
-        rhythm: times.length > 0 || plan.length > 0 ? normalizeRhythm(repeatFromId && rhythm && !rhythm.weekdays?.length && rhythm.from === initial?.planFrom ? { ...rhythm, from: fromDate } : rhythm) : undefined,
-        // Схема сохраняется только со своим началом: без даты этапы не с чего
-        // отсчитывать. Начало — день, когда схему завели, если человек не
-        // указал «принимаю с».
-        plan: plan.length > 0 ? plan : undefined,
-        planFrom: fromDate,
-        meal: times.length > 0 || plan.length > 0 ? meal : undefined,
-        endsAt: finalEnd,
-        /*
-         * Отметки, история и день заведения переносятся, а не теряются.
-         *
-         * Форма собирает курс заново из полей, и всё, что она не назвала явно,
-         * при сохранении пропадает. `since` не назывался — и правка расписания
-         * стирала дату заведения. Следом возвращались пропуски за то время,
-         * когда препарата ещё не было.
-         */
-        taken: regimen?.taken,
-        history: regimen?.history,
-        foldedUntil: regimen?.foldedUntil,
-        since: regimen?.since,
-      })
+      }
+      if (period) {
+        const { previous, continuation } = splitSchedule(regimen, proposed, Date.now())
+        await onSave({ ...previous, scheduleUpdatedAt: scheduleVersion }, pickedBox ?? коробка,
+          { ...continuation, scheduleUpdatedAt: scheduleVersion, bindingUpdatedAt: scheduleVersion })
+      } else await onSave(next, pickedBox ?? коробка)
       draft.clear()
     } catch (caught) {
       // Без этого отказ уходил в никуда: форма оставалась открытой со всеми
@@ -370,19 +431,19 @@ export function RegimenForm({
   if (guided && reviewing && коробка) return <form onSubmit={submit} className="stack course-review" data-busy={busy ? 'true' : undefined} aria-label="Проверка курса">
     <h3 ref={reviewHeading} tabIndex={-1}>Проверьте приём</h3>
     <p className="muted">Пока курс не сохранён. Проверьте человека и назначение.</p>
-    {draft.conflict && <div role="alert" className="pill__alert pill__alert--critical">Исходный курс изменился. Вернитесь к назначению, чтобы сверить изменения.</div>}
+    {(draft.conflict || boxChanged) && <div role="alert" className="pill__alert pill__alert--critical">Курс или препарат изменился. Вернитесь к назначению, чтобы сверить изменения.</div>}
     {!владелец && <div role="alert" className="pill__alert pill__alert--critical">{нетПрофиля}</div>}
     <dl className="course-review__facts">
       <div><dt>Кто принимает</dt><dd>{владелец ? distinctName(people, владелец) : 'Профиль недоступен'}</dd></div>
       <div><dt>Препарат</dt><dd>{коробка.name} {коробка.dose}</dd></div>
-      <div><dt>Когда и сколько</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности. Плановых напоминаний не будет.' : plan.length ? plan.map((stage, index) => `Этап ${index + 1}: ${stage.days === null ? 'без срока' : stage.days + ' дней'}, ${stage.times?.join(', ') || times.join(', ')}, по ${stage.perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, stage.perTime)}`).join('; ') : `${times.join(', ')} · по ${perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, Number(perTime.replace(',', '.')))}`}</dd></div>
-      <div><dt>Дни приёма</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности' : describeRhythm(rhythm) || 'Каждый день'}{scheduleMode === 'scheduled' && rhythm ? `. ${describeUpcoming(rhythm, fromDate)}` : ''}</dd></div>
+      <div><dt>Когда и сколько</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности. Плановых напоминаний не будет.' : plan.length ? submittedPlan.map((stage, index) => `Этап ${index + 1}: ${stage.days === null ? 'без срока' : stage.days + ' ' + plural(stage.days, 'день', 'дня', 'дней')}, ${stage.times?.join(', ') || times.join(', ')}, по ${stage.perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, stage.perTime)}`).join('; ') : `${times.join(', ')} · по ${perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, Number(perTime.replace(',', '.')))}`}</dd></div>
+      <div><dt>Дни приёма</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности' : describeRhythm(rhythm) || 'Каждый день'}{upcoming ? `. ${upcoming}` : ''}</dd></div>
       <div><dt>Учёт остатка</dt><dd>{scheduleMode === 'as-needed' ? perDay.trim() ? `Примерный расход: ${perDay} ${UNIT_LABELS[selectedUnit]} в день` : 'Без расчётного ежедневного расхода' : autoDeduct ? 'Автоматическое списание по расписанию; оно не подтверждает приём' : 'Подтверждайте приём отметкой «Принял»; между отметками остаток рассчитывается по расписанию'}</dd></div>
       {scheduleMode === 'scheduled' && <div><dt>Относительно еды</dt><dd>{MEALS.find(m => m.key === meal)?.title || 'Независимо от еды'}{mealMinutes && (meal === 'before' || meal === 'after') ? ` · ${mealMinutes} мин` : ''}</dd></div>}
-      <div><dt>Начало и срок</dt><dd>{formatDay(fromDate)} · {plan.length ? 'по этапам выше' : бессрочно ? 'без ограничения срока' : `${длина} дней, до ${endsAt ? formatDay(endsAt) : '—'}`}</dd></div>
+      <div><dt>Начало и срок</dt><dd>{formatDay(fromDate)} · {plan.length ? 'по этапам выше' : бессрочно ? 'без ограничения срока' : `${дней} ${plural(дней, 'день', 'дня', 'дней')}, до ${endsAt ? formatDay(endsAt) : '—'}`}</dd></div>
     </dl>
     {error && <div className="pill__alert pill__alert--critical" role="alert">{error}</div>}
-    <button type="submit" className="btn btn--primary" disabled={busy || draft.conflict || !владелец}>{busy ? 'Сохраняю…' : scheduleMode === 'as-needed' ? 'Сохранить приём' : 'Добавить в расписание'}</button>
+    <button type="submit" className="btn btn--primary" disabled={busy || draft.conflict || boxChanged || !владелец}>{busy ? 'Сохраняю…' : scheduleMode === 'as-needed' ? 'Сохранить приём' : 'Добавить в расписание'}</button>
     <button type="button" className="btn" disabled={busy} onClick={onEditReview}>Изменить назначение</button>
     <button type="button" className="btn" disabled={busy} onClick={() => { draft.clear(); onCancel() }}>Отмена</button>
   </form>
@@ -401,7 +462,7 @@ export function RegimenForm({
       {/* Кнопки закреплены сверху — как в форме препарата: экран длинный, и
           «Сохранить» внизу приходилось бы искать прокруткой. */}
       <div className="row form-actions--top">
-        <button type="submit" className={окончен ? "btn" : "btn btn--primary"} disabled={busy || draft.conflict || !коробка || !владелец}>
+        <button type="submit" className={окончен ? "btn" : "btn btn--primary"} disabled={busy || draft.conflict || boxChanged || !коробка || !владелец}>
           {окончен ? 'Сохранить правки' : guided ? 'Проверить назначение' : 'Сохранить'}
         </button>
         <button type="button" className="btn" onClick={() => { draft.clear(); onCancel() }} disabled={busy}>
@@ -409,13 +470,35 @@ export function RegimenForm({
         </button>
       </div>
 
+      {period && <Banner tone="info">
+        <Field label="Новая схема с">
+          <input type="date" min={dateValue(сегодня)} value={effectiveDay} onChange={event => setEffectiveDay(event.target.value)} />
+        </Field>
+        <p>Прежние отметки и расход сохранятся. {start === startOfDay(сегодня)
+          ? 'Сразу после сохранения оставшиеся приёмы сегодня заменит новая схема.'
+          : 'До выбранного дня действуют прежние часы и дозы.'}</p>
+        {plan.length > 0 && <p>Этапы начнутся с первого.</p>}
+        {scheduleMode === 'as-needed' && <p>С выбранного дня плановых напоминаний не будет.</p>}
+      </Banner>}
+      {regimen?.stoppedAt !== undefined && !прекращён && <Banner tone="info">
+        Следующая схема действует с {formatDay(regimen.stoppedAt)}. Чтобы отменить её напоминания, откройте следующий период в списке курсов.
+      </Banner>}
+
       {error && (
         <div className="pill__alert pill__alert--critical" role="alert">
           {error}
         </div>
       )}
 
-      <FormDraftNotice conflict={draft.conflict} onReload={draft.clear} onKeep={draft.keep} />
+      {boxChanged || (draft.conflict && (прекращён || (locked && (chosenPerson !== кому || chosenMedicine !== лекарство))))
+        ? <div role="alert"><Banner tone="warning">
+            {boxChanged ? 'Препарат или его единицы изменились. Проверьте назначение заново.'
+              : прекращён ? 'Приём уже прекращён.' : 'В этом курсе появилась история.'} Ваш ввод остался в черновике.
+            <div className="row">
+              <button type="button" className="btn" onClick={() => { draft.clear(); setError(null) }}>Загрузить свежие данные</button>
+            </div>
+          </Banner></div>
+        : <FormDraftNotice conflict={draft.conflict} onReload={() => { draft.clear(); setError(null) }} onKeep={() => { draft.keep(); setError(null) }} />}
 
       {/* Препарат — первым вопросом: всё остальное на экране относится к нему.
           Пока он не выбран, «по сколько» и «до какого дня» спрашивать не о
@@ -424,9 +507,17 @@ export function RegimenForm({
         <div className="tile__label" style={{ marginBottom: 'var(--space-2)' }}>
           Что принимать
         </div>
-        <CourseMedicinePicker medicines={medicines} selected={коробка} query={medicineQuery}
-          onQuery={setMedicineQuery} onPick={id => { setЛекарство(id); setCourseUnit(undefined); setAddedMedicine(false) }}
-          onAdd={() => onAddMedicine(medicineQuery.trim())} />
+        {locked ? <div className="stack">
+          <strong>{коробка?.name} {коробка?.dose} · {владелец ? distinctName(people, владелец) : 'Профиль недоступен'}</strong>
+          <p className="muted">У курса есть история. Для другого человека или препарата создайте отдельный курс. Прежние отметки останутся здесь.</p>
+          {onRepeat && !окончен && <button type="button" className="btn" disabled={busy || draft.conflict} onClick={onRepeat}>Создать отдельный курс</button>}
+        </div> : <CourseMedicinePicker medicines={medicines} selected={коробка} query={medicineQuery}
+          onQuery={setMedicineQuery} onPick={id => {
+            const selected = medicines.find(m => m.id === id)
+            setPickedBox(selected && { ...selected })
+            setЛекарство(id); setCourseUnit(undefined); setAddedMedicine(false)
+          }}
+          onAdd={() => onAddMedicine(medicineQuery.trim())} />}
         {addedMedicine && <p className="muted" role="status">Препарат добавлен в аптечку. Завершите настройку и сохраните курс.</p>}
       </div>
 
@@ -435,7 +526,7 @@ export function RegimenForm({
       {/* Кто принимает — вторым и только когда людей больше одного. Ошибиться
           человеком легко, а найти ошибку потом трудно: курс просто не
           показывается тому, кто его ищет. */}
-      {(people.length > 1 || !владелец) && (
+      {!locked && (people.length > 1 || !владелец) && (
         <div>
           <div className="tile__label" style={{ marginBottom: 'var(--space-2)' }}>
             Кто принимает
@@ -469,14 +560,16 @@ export function RegimenForm({
         </div>
         {plan.length > 0
           ? <p className="muted">Часы и доза задаются отдельно в каждом этапе ниже.</p>
-          : scheduleMode === 'scheduled' ? <TimePicker times={times} presets={presetsOf(intakeSlots)} onChange={setTimes} custom={customTime} onCustomChange={setCustomTime} /> : null}
+          : scheduleMode === 'scheduled' ? <TimePicker times={savedTimes} presets={presetsOf(intakeSlots)} onChange={setTimes} custom={customTime} onCustomChange={setCustomTime} /> : null}
 
         {/* В какие дни — отдельный вопрос от «в котором часу», и стоит он
             сразу за временами: «через день по таблетке утром» читается в том
             же порядке, в каком это произносит врач. */}
         {(times.length > 0 || plan.length > 0) && (
           <div style={{ marginTop: 'var(--space-4)' }}>
-            <RhythmPicker value={rhythm} onChange={setRhythm} now={сегодня} />
+            <RhythmPicker value={rhythm} now={Number.isFinite(start) ? start : сегодня}
+              preview={rhythm ? upcoming : undefined}
+              onChange={next => { setRhythm(next); setCycleAnchor(Number.isFinite(start) ? start : сегодня) }} />
           </div>
         )}
 
@@ -522,7 +615,8 @@ export function RegimenForm({
               </div>
             </div>
             {(meal === 'before' || meal === 'after') && <div style={{ maxWidth: '14rem', marginTop: 'var(--space-3)' }}>
-              <NumberField label={meal === 'before' ? 'За сколько минут до еды' : 'Через сколько минут после еды'} value={mealMinutes} onChange={setMealMinutes} min={1} max={1440} start={meal === 'before' ? 20 : 30} placeholder="Не задано" />
+              <NumberField label={meal === 'before' ? 'За сколько минут до еды' : 'Через сколько минут после еды'} value={mealMinutes} onChange={setMealMinutes} min={1} max={1440} start={meal === 'before' ? 20 : 30}
+                placeholder="—" hint="Можно оставить пустым, если точное время не указано." />
             </div>}
           </div>
         )}
@@ -558,7 +652,7 @@ export function RegimenForm({
       </div>
 
       <Field label={plan.length ? 'Первый день первого этапа' : 'Принимаю с'}>
-        <input type="date" value={startedMonth} onChange={(e) => setStartedMonth(e.target.value)} />
+        <input type="date" readOnly={!!locked} value={period ? effectiveDay : startedMonth} onChange={(e) => setStartedMonth(e.target.value)} />
       </Field>
 
       {/* Срок курса — свой вопрос, а не приписка к расписанию: врач говорит
@@ -604,7 +698,7 @@ export function RegimenForm({
         )}
       </div>}
 
-        <details hidden={scheduleMode !== 'scheduled'} open={plan.length > 0}>
+        <details ref={stages} hidden={scheduleMode !== 'scheduled'} open={plan.length > 0}>
           <summary>Курс по этапам: доза и число приёмов</summary>
           <div className="stack" style={{ gap: 'var(--space-3)', marginTop: 'var(--space-3)' }}>
             {plan.length === 0 ? (
@@ -615,6 +709,12 @@ export function RegimenForm({
                   <strong>Этап {i + 1}</strong>
                   <Field label={`Этап ${i + 1}: ${единицы.doseLabel.toLowerCase()}`}>
                     <input
+                      data-stage-dose={i}
+                      onKeyDown={event => {
+                        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                        event.preventDefault()
+                        stages.current?.querySelector<HTMLInputElement>(`[data-stage-days="${i}"]`)?.focus()
+                      }}
                       type="number"
                       inputMode="decimal"
                       step="0.5"
@@ -628,6 +728,7 @@ export function RegimenForm({
                   </Field>
                   <Field label={этап.days === null ? 'дальше так же' : 'дней'}>
                     <input
+                      data-stage-days={i}
                       type="number"
                       inputMode="numeric"
                       min="1"
@@ -657,9 +758,13 @@ export function RegimenForm({
                       stage
                     />
                     <p className="muted">{(этап.times ?? times).length} приём(а) в день · по {этап.perTime} {единицы.dose[2]}</p>
-                    <p className="muted">{Number.isFinite(fromDate) ? <>{formatDay(endsAfter(fromDate, plan.slice(0,i).reduce((n,s) => n + (s.days ?? 0),0)+1))} — {этап.days === null ? 'без срока' : formatDay(endsAfter(fromDate, plan.slice(0,i+1).reduce((n,s) => n + (s.days ?? 0),0)))}</> : 'Укажите дату начала.'}</p>
+                    <p className="muted">{Number.isFinite(start) ? <>{formatDay(endsAfter(start, plan.slice(0,i).reduce((n,s) => n + (s.days ?? 0),0)+1))} — {этап.days === null ? 'без срока' : formatDay(endsAfter(start, plan.slice(0,i+1).reduce((n,s) => n + (s.days ?? 0),0)))}</> : 'Укажите дату начала.'}</p>
                   </div>
-                  <button type="button" className="btn btn--sm" onClick={() => { setPlan(plan.filter((_, j) => j !== i)); setStageCustomTimes(previous => previous.filter((_, j) => j !== i)) }}>
+                  <button type="button" className="btn btn--sm" onClick={() => {
+                    stageToFocus.current = Math.min(i, plan.length - 2)
+                    setPlan(plan.filter((_, j) => j !== i))
+                    setStageCustomTimes(previous => previous.filter((_, j) => j !== i))
+                  }}>
                     Убрать
                   </button>
                 </div>
@@ -669,7 +774,11 @@ export function RegimenForm({
               <button
                 type="button"
                 className="btn btn--sm"
-                onClick={() => setPlan([...plan, { perTime: plan.length ? plan[plan.length - 1].perTime : Number(perTime.replace(',', '.')) || 1, times: [...(plan.at(-1)?.times ?? times)], days: 7 }])}
+                onClick={() => {
+                  if (!plan.length && customTime) { setTimes(times); setCustomTime('') }
+                  stageToFocus.current = plan.length
+                  setPlan([...plan, { perTime: plan.length ? plan[plan.length - 1].perTime : Number(perTime.replace(',', '.')) || 1, times: [...(plan.at(-1)?.times ?? times)], days: 7 }])
+                }}
               >
                 Добавить этап
               </button>
@@ -707,8 +816,8 @@ export function RegimenForm({
       {/* Прекращение сохраняет курс и его историю; будущие приёмы отменяются. */}
       {onStop && !окончен && (
         <div className="row">
-          <button type="button" className="btn" disabled={busy} onClick={() => void stop()}>
-            Больше не принимаю
+          <button type="button" className="btn" disabled={busy || draft.conflict} onClick={() => void stop()}>
+            {regimen?.stoppedAt !== undefined ? 'Завершить только этот период' : 'Больше не принимаю'}
           </button>
         </div>
       )}
@@ -721,6 +830,7 @@ export function RegimenForm({
     {addingMedicine && onSaveMedicine && onCloseMedicine && <CourseMedicineDialog name={addingMedicine.name} draftKey={draftKey}
       onClose={onCloseMedicine} onSave={async medicine => {
         const id = await onSaveMedicine(medicine)
+        setPickedBox({ ...medicine, id })
         setЛекарство(id)
         setCourseUnit(undefined)
         setMedicineQuery('')

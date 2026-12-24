@@ -336,14 +336,13 @@ export function buildReminders(
       })
       if (!ждут.length) return
 
-      const поПорядку = [...ждут].sort((a, b) => a.name.localeCompare(b.name, 'ru'))
-      // Отмечать руками нужно не всё: автосписываемое уходит из остатка по
-      // расписанию, и кнопки «Принял» у него нет.
-      const естьЧтоОтмечать = ждут.some((medicine) => !medicine.autoDeduct)
-      // Имя человека — в заголовке, а не в каждой строке: уведомление теперь
-      // одно на человека, и внутри него все таблетки его.
-      const подробно = поПорядку.map((medicine) => doseLine(medicine, null, день)).join('\n')
-      const коротко = shortBody(поПорядку.map((medicine) => medicine.name))
+      const содержимое = (items: Dosing[]) => ({
+        markable: items.some(m => !m.autoDeduct),
+        details: items.map(m => doseLine(m, null, день)).join('\n'),
+        body: shortBody(items.map(m => m.name)),
+      })
+      let active = [...ждут].sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+      let payload = содержимое(active)
       // В семье даже единственный получатель может быть тёзкой другого профиля.
       const имя = персона ? (options.personName?.(персона) ?? null) : null
       const кому = имя ? `${имя} · ` : ''
@@ -353,17 +352,22 @@ export function buildReminders(
         // Прошедшее не ставим: система вывалила бы всё разом при первом же
         // запуске приложения.
         if (at <= now) continue
+        // Повтор 23:59 может прийти уже после смены схемы в полночь.
+        // Прочие препараты того же слота сохраняют своё напоминание.
+        if (active.some(m => m.stoppedAt !== undefined && at >= m.stoppedAt)) {
+          active = active.filter(m => m.stoppedAt === undefined || at < m.stoppedAt)
+          if (!active.length) break
+          payload = содержимое(active)
+        }
         набор.push({
           id: reminderId(день, slotIndex, step, personIndex),
           kind: 'dose',
           person: персона ?? undefined,
-          markable: естьЧтоОтмечать,
+          ...payload,
           // Повтор говорит по-человечески, а не служебным «не отмечен»: слово
           // «отметить» — из устройства приложения, а человеку нужно про
           // таблетки.
           title: step === 0 ? `${кому}${partOfDay(минуты)} — ${time}` : `${кому}Не забудьте: приём в ${time}`,
-          body: коротко,
-          details: подробно,
           at,
           slot: time,
           day: день,

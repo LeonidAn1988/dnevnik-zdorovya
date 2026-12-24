@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Medicine } from '../types'
 import { matchNote, searchStock } from '../logic/cabinet'
 import { Row } from './Picker'
@@ -13,6 +13,7 @@ export function CourseMedicinePicker({ medicines, selected, query, onQuery, onPi
   onAdd: () => void
 }) {
   const choice = useRef<HTMLButtonElement>(null)
+  const searchHint = useId()
   const focusChoice = useRef(false)
   const [expanded, setExpanded] = useState(!selected)
   const [limit, setLimit] = useState(10)
@@ -32,10 +33,11 @@ export function CourseMedicinePicker({ medicines, selected, query, onQuery, onPi
     {show && <>
       <label className="field">
         <span>Найти препарат в аптечке</span>
-        <input type="search" value={query} placeholder="Название, вещество, производитель"
+        <input type="search" value={query} placeholder="Поиск" aria-describedby={searchHint}
           onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }}
           onChange={event => { onQuery(event.target.value); setLimit(10) }} />
       </label>
+      <span className="muted" id={searchHint}>По названию, действующему веществу или производителю</span>
       <div role="region" aria-label="Препараты в аптечке" className="course-medicine-results">
         {hits.slice(0, limit).map(hit => {
           const box = hit.item.box

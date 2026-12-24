@@ -1,3 +1,4 @@
+import { useDiarySettings, loadDiarySettings } from './ui/useDiarySettings'
 import { invalidateOnlineIdentity, useOnline } from './online/useOnline'
 import { OnlinePanel, OnlineSummary } from './ui/OnlinePanel'
 import { MMOL_PER_MG_DL } from './cgm/metrics'
@@ -15,7 +16,6 @@ import { ConceptStockPreview } from './ui/ConceptStockPreview'
 import { ConceptFamilyStatus, ConceptMeasureTask } from './ui/ConceptTasks'
 import { isBp, isGlucose, type LabTest, type Measurement, type Medicine, type MealTimer, type Regimen, type Settings as SettingsData } from './types'
 import {
-  DEFAULT_SETTINGS,
   addNewMeasurements,
   clearMeasurements,
   deleteMeasurement,
@@ -29,15 +29,15 @@ import {
   putLabPhoto,
   deleteLabPhoto,
   loadSettings,
-  deleteMedicine,
+  deleteMedicineWithCourses,
   deleteRegimen,
   newMedicineId,
   putMeasurements,
-  putMedicine,
+  saveMedicineEdit,
   restoreMeasurement,
   putRegimen,
   putIntake,
-  saveSettings,
+  saveSettingsChange,
   mergePeopleData,
 } from './db/store'
 import { PERIODS, filterByPeriod, summarize, summarizeGlucose, type PeriodKey } from './logic/stats'
@@ -67,7 +67,7 @@ import { CabinetPersonFilter, PersonSwitch } from './ui/People'
 import { stockForPerson } from './logic/cabinet'
 import { activePersonOf, deviceUserOf, distinctName, glucoseTargetsOf, intakesOfPerson, namesakesOf, ProfileChangedError, redirectPerson, shouldAskWhose, tallyOf, targetsOf, intakeSlotsOf } from './logic/people'
 import { attentionOf, attentionIn } from './logic/attention'
-import { dosing, dosings, newRegimenId, orphanRegimens, regimenFinished } from './logic/regimen'
+import { dosing, dosings, newRegimenId, orphanRegimens, RegimenConflictError, regimenFinished } from './logic/regimen'
 import { Intake } from './ui/Intake'
 import { Cabinet } from './ui/Cabinet'
 import { Entry } from './ui/Entry'
@@ -93,7 +93,6 @@ import { useBackup } from './ui/useBackup'
 import { useFamilySync } from './ui/useFamilySync'
 import { createMealTimer, doseEntries, reconcileMealTimers, stockEntries, stockReminders, timerEntry, timerReminder } from './logic/mealTimers'
 import { MealTimers, NotificationCenter } from './ui/NotificationCenter'
-import { doseUnitOf, stockUnitOf } from './logic/units'
 import { useReminders } from './ui/useReminders'
 import { BackupNudge } from './ui/Backup'
 import { UpdateNudge } from './ui/Update'
@@ -252,7 +251,7 @@ export default function App() {
       .sort((a, b) => a - b)[0]
     const timer = nextStop === undefined
       ? undefined
-      : window.setTimeout(refreshCourseState, Math.max(1, nextStop - now + 1))
+      : window.setTimeout(refreshCourseState, Math.min(2_147_483_647, Math.max(1, nextStop - now + 1)))
     window.addEventListener('focus', refreshCourseState)
     document.addEventListener('visibilitychange', refreshCourseState)
     return () => {
@@ -261,7 +260,9 @@ export default function App() {
       document.removeEventListener('visibilitychange', refreshCourseState)
     }
   }, [regimens, courseStopRevision])
-  const [settings, setSettings] = useState<SettingsData>(DEFAULT_SETTINGS)
+  /** Ошибка записи оставляет дневник доступным. Ошибка чтения при запуске показана отдельно. */
+  const [saveFailed, setSaveFailed] = useState<string | ProfileChangedError | null>(null)
+  const { settings, settingsRef, setSettings, updateSettings, retrySettings } = useDiarySettings(setSaveFailed)
   const [joiningFromPhone, setJoiningFromPhone] = useState(false)
   const [familyMergeNotice, setFamilyMergeNotice] = useState<string | null>(null)
   const [courseSavedNotice, setCourseSavedNotice] = useState<{ person: string; text: string } | null>(null)
@@ -306,14 +307,6 @@ export default function App() {
   const showOnboarding = ready && !settings.onboarded && measurements.length === 0 && medicines.length === 0
   /** Хранилище не ответило. Молчать нельзя: экран «Загрузка…» висел бы вечно. */
   const [storageFailed, setStorageFailed] = useState(false)
-  /**
-   * Хранилище отказало при записи.
-   *
-   * Отдельно от `storageFailed`: тот про чтение при запуске и показывается
-   * вместо всего приложения. Здесь дневник работает, но последнее действие не
-   * сохранилось, и молчать об этом нельзя — человек решит, что отметил приём.
-   */
-  const [saveFailed, setSaveFailed] = useState<string | null>(null)
   const [undo, setUndo] = useState<{ reading: Measurement; owner: string } | null>(null)
   const [restoring, setRestoring] = useState(false)
   const removalSequence = useRef(0)
@@ -499,7 +492,7 @@ export default function App() {
     )
 
     Promise.race([
-      Promise.all([getAllMeasurements(), loadSettings(), getAllMedicines(), getAllRegimens(), getAllLabs()]),
+      Promise.all([getAllMeasurements(), loadDiarySettings(), getAllMedicines(), getAllRegimens(), getAllLabs()]),
       timeout,
     ]).then(async ([stored, loaded, pills, курсы, анализы]) => {
       setMeasurements(stored)
@@ -565,7 +558,8 @@ export default function App() {
         // обмен разнесёт его по семье снова. Коробку удалили — уходит и курс.
         const осиротевшие = orphanRegimens(pills, обработанные)
         if (изменились.length === 0 && осиротевшие.length === 0) return
-        for (const item of изменились) await putRegimen(item, false).catch(() => undefined)
+        const originals = new Map(курсы.map(course => [course.id, course]))
+        for (const item of изменились) await putRegimen(item, false, false, { expected: originals.get(item.id)! }).catch(() => undefined)
         for (const item of осиротевшие) await deleteRegimen(item.id).catch(() => undefined)
         setRegimens(await getAllRegimens())
       })()
@@ -728,45 +722,9 @@ export default function App() {
     setUndo(null)
   }, [refresh])
 
-  /**
-   * Записать настройки.
-   *
-   * Принимает и готовый объект, и правку — как `setState`. Правка нужна там,
-   * где новое состояние строится из прежнего: раньше такие места брали основу
-   * из `settingsRef.current`, а реф присваивается в теле рендера. Рендер,
-   * который React выбросил, реф всё равно перезаписывал, и в запись могла уехать
-   * устаревшая основа — вплоть до пустого списка людей из настроек по
-   * умолчанию. Через правку устаревшая основа невыразима: её отдаёт сам React.
-   *
-   * Всё проходит через `normalizeSettings`: выбранный человек обязан
-   * существовать в списке, и чинится это в одном месте, а не в каждом
-   * вызывающем.
-   */
-  const updateSettings = useCallback((next: SettingsData | ((prev: SettingsData) => SettingsData)) => {
-    setSettings((prev) => {
-      const готово = normalizeSettings(typeof next === 'function' ? next(prev) : next)
-      void saveSettings(готово).catch(async (error: unknown) => {
-        if (error instanceof ProfileChangedError) {
-          setSaveFailed(error.message)
-          try {
-            const свежие = await loadSettings()
-            setSettings((current) => current === готово ? свежие : current)
-          } catch { /* The warning stays visible if the roster cannot be reloaded. */ }
-          return
-        }
-        setSaveFailed('settings')
-      })
-      return готово
-    })
-  }, [])
-
   /** Курсы — из ссылки: обработчик анализа не должен пересоздаваться от них. */
   const regimensRef = useRef(regimens)
   regimensRef.current = regimens
-
-  /** Настройки читаются из ссылки: восстановление не должно пересоздаваться при каждой правке. */
-  const settingsRef = useRef(settings)
-  settingsRef.current = settings
 
   /**
    * Восстановление из резервной копии. В отличие от импорта измерений, здесь
@@ -802,30 +760,22 @@ export default function App() {
    * он нужен, чтобы открыть её карточку — оттуда заводят курс приёма.
    */
   const handleSaveMedicine = useCallback(
-    async (item: Medicine): Promise<string> => {
+    async (item: Medicine, expected?: Medicine): Promise<string> => {
       const id = item.id || newMedicineId()
       try {
-        const previous = (await getAllMedicines()).find(m => m.id === id)
-        if (previous && (stockUnitOf(previous) !== stockUnitOf(item) || doseUnitOf(previous) !== doseUnitOf(item))) {
-          for (const course of (await getAllRegimens()).filter(r => r.medicineId === id && !r.doseUnit)) {
-            const updated = { ...course, doseUnit: doseUnitOf(previous) }
-            await putRegimen(updated, true, true)
-            setRegimens(current => current.map(item => item.id === updated.id ? updated : item))
-          }
-        }
-        const { defaultSupplyWarningDays: _supply, defaultExpiryWarningDays: _expiry, ...persisted } = item
-        const saved = { ...persisted, id, updatedAt: Date.now() }
-        await putMedicine(saved, true, true)
+        const { box: saved, linked } = await saveMedicineEdit({ ...item, id }, expected)
         setMedicines(current => [...current.filter(item => item.id !== id), saved])
+        setRegimens(current => [...current.filter(row => row.medicineId !== id), ...linked])
         setSaveFailed(null)
       } catch (caught) {
+        await refreshMedicines().catch(() => undefined)
         setSaveFailed(caught instanceof Error ? caught.message : String(caught))
         // Пробрасываем дальше: форма обязана остаться открытой и сказать своё.
         throw caught
       }
       return id
     },
-    [],
+    [refreshMedicines],
   )
 
   /**
@@ -836,27 +786,32 @@ export default function App() {
    * было бы не из чего.
    */
   const handleSaveRegimen = useCallback(
-    async (курс: Regimen) => {
+    async (курс: Regimen, expected: Regimen | null, medicine?: Medicine, continuation?: Regimen) => {
       try {
         // День заведения проставляется здесь и только здесь — в единственном
         // месте, где курс появляется. Без него расписание распространилось бы
         // на всё прошлое, и свежий курс показал бы пропуски за два месяца
         // назад.
         const человек = курс.person || activePersonOf(settingsRef.current)?.id || ''
+        const now = Date.now()
         const saved = курс.id
-          ? { ...курс, person: человек, updatedAt: Date.now() }
-          : { ...курс, id: newRegimenId(Date.now()), person: человек, since: Date.now(), updatedAt: Date.now() }
-        await putRegimen(saved, true, true)
+          ? { ...курс, person: человек, updatedAt: Math.max(now, (expected?.updatedAt ?? 0) + 1) }
+          : { ...курс, id: newRegimenId(now), person: человек, since: now, updatedAt: now }
+        await putRegimen(saved, false, true, { expected, medicine, continuation })
         // A confirmed write is already success. Do not turn a later read
         // failure into “not saved” and let a retry duplicate the course.
-        setRegimens(current => [...current.filter(item => item.id !== saved.id), saved])
+        setRegimens(current => [...current.filter(item => item.id !== saved.id && item.id !== continuation?.id),
+          saved, ...(continuation ? [continuation] : [])])
         setSaveFailed(null)
       } catch (caught) {
-        setSaveFailed(caught instanceof Error ? caught.message : String(caught))
+        // Обновляем также остаток и напоминания. Черновик хранится отдельно
+        // до явного выбора пользователя в форме.
+        if (caught instanceof RegimenConflictError) await refreshMedicines().catch(() => undefined)
+        else setSaveFailed(caught instanceof Error ? caught.message : String(caught))
         throw caught
       }
     },
-    [],
+    [refreshMedicines],
   )
 
   /** Удаляем только пустой профиль; записи никогда не меняют владельца автоматически. */
@@ -872,13 +827,11 @@ export default function App() {
 
   /** Прекратить приём, сохранив назначение и историю до этого момента. */
   const handleStopRegimen = useCallback(
-    async (id: string) => {
-      const course = (await getAllRegimens()).find((item) => item.id === id)
-      if (!course) throw new Error('Курс уже удалён. Вернитесь в аптечку.')
+    async (course: Regimen) => {
       const now = Date.now()
       if (regimenFinished(course, now, stageOn(course, now))) return
       await handleSaveRegimen({ ...course, stoppedAt: now, legacySchedule: undefined,
-        scheduleUpdatedAt: Math.max(now, (course.scheduleUpdatedAt ?? course.updatedAt ?? 0) + 1) })
+        scheduleUpdatedAt: Math.max(now, (course.scheduleUpdatedAt ?? course.updatedAt ?? 0) + 1) }, course)
     },
     [handleSaveRegimen],
   )
@@ -936,14 +889,14 @@ export default function App() {
   const handleMealTimer = useCallback(async (regimenId: string, kind: MealTimer['kind'], planned: number, owner: string) => {
     const course = (await getAllRegimens()).find(r => r.id === regimenId)
     const medicine = course && (await getAllMedicines()).find(m => m.id === course.medicineId)
-    if (!course || !medicine || course.stoppedAt !== undefined) return
+    const now = Date.now()
+    if (!course || !medicine || (course.stoppedAt !== undefined && now >= course.stoppedAt)) return
     // В очереди могло остаться нажатие прежнего владельца курса.
     if (redirectPerson(owner, settingsRef.current.mergedPeople) !== course.person) {
       setTimerNotice('Владелец курса изменился. Таймер не запущен. Проверьте назначение.')
       return
     }
     if (kind === 'dose' && course.taken?.includes(planned)) return
-    const now = Date.now()
     const actual = kind === 'eat' ? course.intakeState?.[String(planned)]?.at : now
     if (kind === 'eat' && (!course.taken?.includes(planned) || !actual)) return
     updateSettings(prev => {
@@ -1000,14 +953,14 @@ export default function App() {
       const now = Date.now()
       try {
         if (undo) {
-          await putRegimen(undoTaken(курс, plannedTs))
+          await putRegimen(undoTaken(курс, plannedTs), true, true, { expected: курс })
           updateSettings(prev => ({ ...prev, mealTimers: (prev.mealTimers ?? []).map(timer => timer.regimenId === regimenId && timer.plannedAt === plannedTs && timer.kind === 'eat' && !timer.cancelledAt ? {...timer, cancelledAt: now} : timer) }))
         } else {
           // Расход считается по всем курсам этой коробки: из одной упаковки
           // могут принимать двое, и остаток у них общий.
           const соседи = dosings([коробка], курсы.filter((r) => r.medicineId === коробка.id))
           const { box, regimen } = markTakenAt(коробка, курс, соседи, plannedTs, now)
-          await putIntake(regimen, box !== коробка ? box : undefined)
+          await putIntake(regimen, box !== коробка ? box : undefined, { expected: курс, medicine: коробка })
           updateSettings(prev => ({...prev, mealTimers: (prev.mealTimers ?? []).map(timer => timer.regimenId === regimenId && timer.plannedAt === plannedTs && timer.kind === 'dose' && !timer.cancelledAt ? {...timer, cancelledAt: now} : timer)}))
           if (курс.meal === 'before' && курс.mealMinutes && startOfDay(plannedTs) === startOfDay(now)) {
             try { await handleMealTimer(regimenId, 'eat', plannedTs, owner) }
@@ -1056,11 +1009,16 @@ export default function App() {
    * чего, а следующий семейный обмен разнёс бы его по телефонам снова.
    */
   const handleDeleteMedicine = useCallback(
-    async (id: string) => {
-      const курсы = await getAllRegimens()
-      for (const курс of курсы) if (курс.medicineId === id) await deleteRegimen(курс.id)
-      await deleteMedicine(id)
-      await refreshMedicines()
+    async (expected: Medicine, reviewed: readonly Regimen[]) => {
+      try {
+        await deleteMedicineWithCourses(expected, reviewed)
+        setRegimens(current => current.filter(row => row.medicineId !== expected.id))
+        setMedicines(current => current.filter(row => row.id !== expected.id))
+        setSaveFailed(null)
+      } catch (error) {
+        await refreshMedicines().catch(() => undefined)
+        throw error
+      }
     },
     [refreshMedicines],
   )
@@ -1281,7 +1239,8 @@ export default function App() {
   }, [ready, mealTimers, settings.mealTimers, settings.mergedPeople, updateSettings])
   const validTimers = (mealTimers ?? []).filter(timer => timer.cancelledAt === undefined &&
     settings.people.some(p => p.id === timer.person) &&
-    regimens.some(r => r.id === timer.regimenId && r.stoppedAt === undefined))
+    regimens.some(r => r.id === timer.regimenId && (r.stoppedAt === undefined ||
+      (notificationsNow < r.stoppedAt && (timer.kind === 'eat' || timer.dueAt < r.stoppedAt)))))
   const validGlucoseTimers = (settings.glucoseTimers ?? []).filter(t => !t.cancelledAt && settings.people.some(p => p.id === t.person))
   const glucoseNotificationTimers = validGlucoseTimers.filter(t => selectedReminderPeople.includes(t.person))
   const notificationTimers = validTimers.filter(t => selectedReminderPeople.includes(t.person))
@@ -1688,12 +1647,14 @@ export default function App() {
               ? 'Изменение пока действует в открытом приложении. Повторите сохранение: после закрытия оно может потеряться.'
               : saveFailed === 'measurement-delete-failed'
               ? 'Удаление отменено. Проверьте владельца и запись в истории.'
+              : saveFailed instanceof ProfileChangedError
+              ? saveFailed.message
               : saveFailed?.startsWith('Назначение или владелец изменились') || saveFailed?.startsWith('Время приёма изменилось')
               ? saveFailed
               : 'Проверьте, что изменилось в дневнике. Если запись не появилась, повторите действие.'}
           </div>
           {saveFailed === 'settings' && <button className="btn btn--sm" onClick={() => {
-            void saveSettings(settingsRef.current).then(() => setSaveFailed(null)).catch(() => setSaveFailed('settings'))
+            void retrySettings()
           }}>Повторить сохранение</button>}
           <button className="btn btn--sm" style={{ marginTop: 'var(--space-3)' }} onClick={() => setSaveFailed(null)}>
             Понятно
@@ -1730,19 +1691,29 @@ export default function App() {
       if (current.activePerson !== owner || !current.glucoseTimers?.some(matches)) break
       const next = { ...current, glucoseTimers: current.glucoseTimers.map(t =>
         matches(t) ? { ...t, linkedReadingId } : t) }
-      await saveSettings(next)
+      const saved = await saveSettingsChange(current, next)
       if (settingsRef.current !== current) continue
-      setSettings(prev => prev === current ? next : prev)
+      setSettings(prev => prev === current ? saved : prev)
       return
     }
     throw new Error('Таймер или профиль изменился')
   }
 
+  // Only an explicit diary selection scopes the cabinet. A fresh visit still
+  // includes unassigned boxes, and the cabinet's «Все» never switches the diary.
+  const selectDiaryPerson = (id: string) => {
+    if (!settings.people.some(p => p.id === id)) return
+    setCabinetPerson(id)
+    updateSettings(prev => ({ ...prev, activePerson: id }), 'activePerson')
+  }
+  const chooseDiary = (fields: Partial<SettingsData>) => {
+    if (fields.activePerson) selectDiaryPerson(fields.activePerson)
+  }
   const headerPerson = tab === 'cabinet'
           ? stack.length === 1 ? <CabinetPersonFilter people={settings.people} selected={cabinetPersonId} onPick={setCabinetPerson} compact />
             : <span className="concept-tools__person">{открытыйКурс ? (courseOwner ? distinctName(settings.people, courseOwner) : 'Курс приёма') : 'Общая аптечка'}</span>
           : settings.people.length > 1
-            ? <PersonSwitch settings={settings} compact onChange={fields => updateSettings(prev => ({ ...prev, ...fields }))} />
+            ? <PersonSwitch settings={settings} compact onChange={chooseDiary} />
             : <span className="concept-tools__person">{person?.name || 'Я'}</span>
   const Body = orbit ? 'div' : Fragment
   const openSettingsPage = (sub: Subscreen) => setStack([...rootStack('settings'), { kind: 'sub', sub }])
@@ -1783,7 +1754,7 @@ export default function App() {
           visibleTabs={visibleTabs} tools={TOOLS} activeKey={tab} personName={profileName}
           attention={navAttention} onSelect={key => setTab(key as TabKey)} />}
         {concept && <div className="concept-tools">
-          {tab !== 'cabinet' && settings.people.length > 1 ? <PersonSwitch settings={settings} onChange={fields => updateSettings(prev => ({ ...prev, ...fields }))} />
+          {tab !== 'cabinet' && settings.people.length > 1 ? <PersonSwitch settings={settings} onChange={chooseDiary} />
             : tab !== 'cabinet' && <span className="concept-tools__person"><b>{person?.name || 'Я'}</b></span>}
           <button type="button" className="btn concept-settings" aria-label="Настройки" onClick={() => setTab('settings')}><SettingsIcon /></button>
         </div>}
@@ -1804,10 +1775,7 @@ export default function App() {
       {/* В настройках полосы нет: всё личное живёт внутри «Людей». Фильтр
           аптечки закреплён внутри самого раздела вместе с его вкладками. */}
       {!concept && tab !== 'cabinet' && tab !== 'settings' && (
-        <PersonSwitch
-          settings={settings}
-          onChange={(fields) => updateSettings((prev) => ({ ...prev, ...fields }))}
-        />
+        <PersonSwitch settings={settings} onChange={chooseDiary} />
       )}
       {settings.interfaceStyle === 'modern' && settings.people.length === 1 && tab !== 'settings' && tab !== 'cabinet' && (
         <div className="modern-person-context no-print">Дневник: <b>{profileName}</b></div>
@@ -1916,7 +1884,7 @@ export default function App() {
             medicines={regimens}
             activePerson={settings.activePerson}
             enabled={family.sources.length > 0 || family.cloud.connected}
-            onPick={(id) => updateSettings((prev) => ({ ...prev, activePerson: id }))}
+            onPick={selectDiaryPerson}
           />
 
           {!nudgeHidden.backup && (
@@ -2180,7 +2148,7 @@ export default function App() {
           {settings.sections.cabinet && <ShortageCard stock={myStock} onOpen={() => { setCabinetPerson(person.id); setTab('cabinet') }} onPick={открытьКоробку} />}
           <SilenceCard people={settings.people} measurements={measurements} medicines={regimens}
             activePerson={settings.activePerson} enabled={family.sources.length > 0 || family.cloud.connected}
-            onPick={id => updateSettings(prev => ({ ...prev, activePerson: id }))} />
+            onPick={selectDiaryPerson} />
           {!nudgeHidden.backup && <BackupNudge status={backup} onOpenSettings={() => openSettingsPage('backup')}
             onDismiss={() => snoozeNudge('backup')} />}
         </>
@@ -2235,7 +2203,7 @@ export default function App() {
             <ShortageCard stock={myStock} onOpen={() => { setCabinetPerson(person?.id ?? null); setTab('cabinet') }} onPick={открытьКоробку} />
             <SilenceCard people={settings.people} measurements={measurements} medicines={regimens}
               activePerson={settings.activePerson} enabled={family.sources.length > 0 || family.cloud.connected}
-              onPick={id => updateSettings(prev => ({ ...prev, activePerson: id }))} />
+              onPick={selectDiaryPerson} />
             {!nudgeHidden.backup && <BackupNudge status={backup} onOpenSettings={() =>
               setStack(current => [...current, { kind: 'sub', sub: 'settings' }, { kind: 'sub', sub: 'backup' }])}
               onDismiss={() => snoozeNudge('backup')} />}
@@ -2281,12 +2249,12 @@ export default function App() {
             people={settings.people}
             activePerson={person?.id ?? ''}
             onSave={handleSaveMedicine}
-            onSaveRegimen={async next => {
-              await handleSaveRegimen(next)
+            onSaveRegimen={async (next, expected, medicine, continuation) => {
+              await handleSaveRegimen(next, expected, medicine, continuation)
               if (открытыйКурс?.returnTo) {
                 const starts = next.planFrom ?? next.startedAt ?? Date.now()
                 setCourseSavedNotice({ person: next.person, text: `${next.times?.length || next.plan?.length ? 'Приём добавлен' : 'Приём по потребности сохранён, без плановых напоминаний'}: ${medicines.find(m => m.id === next.medicineId)?.name || 'препарат'} · ${distinctName(settings.people, settings.people.find(p => p.id === next.person))}. Начало ${new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(starts)}.` })
-                updateSettings(prev => ({ ...prev, activePerson: next.person }))
+                selectDiaryPerson(next.person)
                 setReminderDay(null)
                 setStack(rootStack(открытыйКурс.returnTo))
                 setRootSignal(value => value + 1)

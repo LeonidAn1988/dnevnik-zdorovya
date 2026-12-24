@@ -51,6 +51,8 @@ export {
   clearMeasurements,
   loadSettings,
   saveSettings,
+  saveSettingsChange,
+  pendingSettingsBase,
   mergePeopleData,
   deviceMeasurementId,
   getAllMedicines,
@@ -136,6 +138,10 @@ export {
   SUPPLY_SOON_DAYS,
   SUPPLY_SOON_RX_DAYS,
   addPack,
+  availableLeft,
+  stockOnDay,
+  setStockLots,
+  usableForCourse,
   soonDaysOf,
   adherence,
   foldHistory,
@@ -267,6 +273,8 @@ export { medicinesForReminder } from '../src/logic/reminders'
  * файл → разбор» в tests/io.test.mjs сверяет каждое поле этой фикстуры.
  */
 export const FULL_MEDICINE: Required<Omit<Medicine, 'defaultSupplyWarningDays' | 'defaultExpiryWarningDays'>> = {
+  hidden: true,
+  stockLots: [{ quantity: 2, expires: Date.UTC(2027, 3, 30) }, { quantity: 10, expires: null }],
   stockLedgerVersion: 2,
   stockUpdatedAt: 1700000000000,
   stockUnit: 'ml',

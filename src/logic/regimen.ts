@@ -16,6 +16,44 @@ import type { Medicine, Regimen } from '../types'
 import { addDays, daysBetween, startOfDay } from './days'
 import { plural } from './plural'
 import { normalizeRhythm } from './rhythm'
+import { doseUnitOf, stockUnitOf } from './units'
+
+/** Для пользовательской правки нужен тот снимок, из которого открыли форму.
+ * null означает создание. При смене расписания оба периода пишутся вместе. */
+export interface RegimenWrite {
+  expected: Regimen | null
+  medicine?: Medicine
+  continuation?: Regimen
+}
+
+/** Назначение относится к конкретному препарату и единицам на момент выбора.
+ * Покупка, расход, заметки и срок годности сами по себе не меняют назначение. */
+export function sameCourseMedicine(a: Medicine, b: Medicine): boolean {
+  return a.id === b.id && a.name === b.name && a.dose === b.dose && a.form === b.form &&
+    a.inn === b.inn && a.maker === b.maker && !!a.hidden === !!b.hidden &&
+    stockUnitOf(a) === stockUnitOf(b) && doseUnitOf(a) === doseUnitOf(b) && a.dropsPerMl === b.dropsPerMl
+}
+
+export interface IntakeWrite {
+  expected: Regimen
+  medicine: Medicine
+}
+
+/** Учитываем и отменённые отметки, и архивы предыдущих версий дневника. */
+export function hasIntakeHistory(course: Regimen): boolean {
+  return !!(course.taken?.length || course.untaken?.length || course.foldedUntil !== undefined ||
+    Object.keys(course.intakeState ?? {}).length || Object.keys(course.history ?? {}).length ||
+    Object.keys(course.historyState?.planned ?? {}).length || Object.keys(course.historyState?.legacy ?? {}).length)
+}
+
+export class RegimenConflictError extends Error {
+  constructor(stopped: boolean, medicineChanged = false) {
+    super(medicineChanged ? 'Препарат или его единицы изменились. Загрузите свежие данные и проверьте назначение.' : stopped
+      ? 'Приём уже прекращён. Загрузите свежие данные. Возобновить приём можно кнопкой «Повторить курс».'
+      : 'Курс или остаток изменился. Загрузите свежие данные и проверьте назначение.')
+    this.name = 'RegimenConflictError'
+  }
+}
 
 
 /**

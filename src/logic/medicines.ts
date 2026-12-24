@@ -3,6 +3,7 @@ import type { Medicine, Regimen } from '../types'
 import type { Dosing } from './regimen'
 import { regimenFinished } from './regimen'
 import { plural } from './plural'
+import { consumeLots, lotsOf, lotTotal, nextExpiry, snapshotLots, type StockLot } from './stockLots'
 
 /**
  * Правила аптечки: когда препарат кончается и когда истекает срок.
@@ -271,10 +272,50 @@ function projectedDeductions(box: Medicine, courses: Dosing[], now: number): Rec
   }
   return deductions
 }
-export function projectedLeft(box: Medicine, courses: Dosing[], now: number): number | null {
+export function projectedLots(box: Medicine, courses: Dosing[], now: number): StockLot[] | null {
   if (box.left === null || !Number.isFinite(box.left) || box.left < 0) return null
-  const used = Object.values(projectedDeductions(box, courses, now)).reduce((sum, amount) => sum + amount, 0)
-  return Number.isFinite(used) ? Math.max(0, Math.round((box.left - used) * 1e6) / 1e6) : null
+  const lots = lotsOf(box)
+  const events = Object.entries(projectedDeductions(box, courses, now))
+    .map(([key, amount]) => ({ at: Number(key.split(':').at(-1)), amount }))
+    .sort((a, b) => a.at - b.at)
+  for (const { amount, at } of events) {
+    if (!Number.isFinite(amount)) return null
+    consumeLots(lots, amount, at)
+  }
+  return lots
+}
+
+export function projectedLeft(box: Medicine, courses: Dosing[], now: number): number | null {
+  const lots = projectedLots(box, courses, now)
+  return lots && lotTotal(lots)
+}
+
+/** Остаток, который ещё годен на указанную дату. Не предсказывает будущие покупки. */
+export function availableLeft(box: Medicine, courses: Dosing[], now: number): number | null {
+  const lots = projectedLots(box, courses, now)
+  return lots && lotTotal(lots, now)
+}
+
+function forecastStock(box: Medicine, courses: Dosing[], now: number, days: number) {
+  const lots = projectedLots(box, courses, now)
+  if (!lots) return null
+  let missing = 0
+  for (let i = 0; i < days; i++) {
+    const day = addDays(new Date(now), i).getTime()
+    const need = needForDays(courses, now, 1, day)
+    if (need === null) return null
+    missing += consumeLots(lots, need, day)
+  }
+  return { missing, lots }
+}
+
+/** До первого приёма выбранного дня, для сегодняшней даты — на данный момент. */
+export function stockOnDay(box: Medicine, courses: Dosing[], now: number, date: number) {
+  const days = daysBetween(now, date)
+  if (!Number.isFinite(days) || days < 0 || days > 3660) return null
+  const forecast = forecastStock(box, courses, now, days)
+  if (!forecast) return null
+  return { total: lotTotal(forecast.lots), available: lotTotal(forecast.lots, date) }
 }
 
 /**
@@ -303,23 +344,28 @@ export function runsOutAt(box: Medicine, приёмы: Dosing[], now: number): n
 
 /** На сколько дней хватит остатка. `null` — нечего или не из чего считать. */
 export function supplyDays(box: Medicine, courses: Dosing[], now: number): number | null {
-  let left = projectedLeft(box, courses, now)
-  if (left === null || !courses.length) return null
+  const lots = projectedLots(box, courses, now)
+  if (lots === null || !courses.length) return null
   for (let i = 0; i < 3660; i++) {
     const day = addDays(new Date(now), i).getTime()
     if (courses.every(course => regimenFinished(course, day, stageOn(course, day)))) return null
     const need = needForDays(courses, now, 1, day)
     if (need === null) return null
-    if (need > left + 1e-6) return i
-    left -= need
+    if (consumeLots(lots, need, day) > 1e-6) return i
   }
   return null
 }
 
 /** Сколько дней до конца срока годности. Отрицательное — срок истёк. */
 export function daysToExpiry(box: Pick<Medicine, 'expires'>, now: number): number | null {
-  if (box.expires === null) return null
+  if (box.expires == null) return null
   return daysBetween(now, box.expires)
+}
+
+function projectedExpiry(box: Medicine, courses: Dosing[], now: number): number | null {
+  if (!box.stockLots) return daysToExpiry(box, now)
+  const lots = projectedLots(box, courses, now) ?? lotsOf(box)
+  return daysToExpiry({ expires: nextExpiry(lots, now) }, now)
 }
 
 /**
@@ -350,7 +396,7 @@ export function needUntilEnd(courses: Dosing[], now: number): number | null {
 }
 
 export function medicineAlert(box: Medicine, приёмы: Dosing[], now: number): MedicineAlert | null {
-  const expiry = daysToExpiry(box, now)
+  const expiry = projectedExpiry(box, приёмы, now)
   if (expiry !== null && expiry < 0) return { kind: 'expired', days: expiry }
 
   // Курс кончился, а коробка цела — молчим. Просить купить ещё то, что больше
@@ -369,7 +415,8 @@ export function medicineAlert(box: Medicine, приёмы: Dosing[], now: number
   // Хватает до конца курса — про запас молчим. Иначе десять таблеток при трёх
   // оставшихся днях всё равно зовут в аптеку: расчёт «на сколько хватит»
   // сравнивает их с месяцем, о котором речи уже не идёт.
-  if (!enoughForCourse(box, приёмы, now) && supply !== null && supply <= soonDaysOf(box)) {
+  if (supply !== null && supply <= soonDaysOf(box)) {
+    if (expiry !== null && expiry < supply) return { kind: 'expiring', days: expiry }
     return { kind: 'low', days: supply }
   }
 
@@ -380,7 +427,8 @@ export function medicineAlert(box: Medicine, приёмы: Dosing[], now: number
 
 /** Насколько срочно. Больше — важнее; для сортировки списка и выбора главного предупреждения. */
 /**
- * Остатка хватает до конца всех курсов этой коробки.
+ * Физического количества хватает до конца всех курсов, без проверки сроков.
+ * На экранах и в покупках нужен usableForCourse с учётом срока каждой партии.
  *
  * Когда живых курсов не осталось, ответ «нет»: «хватит до конца курса» про
  * законченный курс — бессмыслица, а сказать о нём есть что и без этого —
@@ -392,9 +440,17 @@ export function enoughForCourse(box: Medicine, приёмы: Dosing[], now: numb
   const нужно = needUntilEnd(приёмы, now)
   if (нужно === null) return false
   const остаток = projectedLeft(box, приёмы, now)
-  // Допуск в тысячную: у капель нужда считается дробями миллилитра, и без него
-  // «ровно хватает» превращается в 1,9999999999999998 против двух.
-  return остаток !== null && остаток >= нужно - 1e-3
+  return остаток !== null && остаток >= нужно - 1e-6
+}
+
+export function usableForCourse(box: Medicine, courses: Dosing[], now: number): boolean {
+  if (!box.stockLots && box.expires == null) return enoughForCourse(box, courses, now)
+  const active = courses.filter(c => !regimenFinished(c, now, stageOn(c, now)))
+  const ends = active.map(courseEndDay)
+  if (!ends.length || ends.some(end => end === null) || (projectedExpiry(box, courses, now) ?? 0) < 0) return false
+  const last = Math.max(...ends.map(end => end!))
+  const forecast = forecastStock(box, courses, now, daysBetween(now, last) + 1)
+  return forecast !== null && forecast.missing <= 1e-6
 }
 
 export function alertWeight(alert: MedicineAlert | null): number {
@@ -741,8 +797,8 @@ export function markTakenAt(
   // Отметка — это подтверждение: «на сейчас у меня столько». Поэтому за основу
   // берётся расчётный остаток, а не подтверждённый: иначе всё, что израсходовано
   // за дни без отметок, теряется, и число прыгает вверх.
-  const base = projectedLeft(box, приёмы, now)
-  if (box.left !== null && base === null) throw new Error('Проверьте единицы всех курсов этого препарата. Подтверждённый остаток сохранён.')
+  const lots = projectedLots(box, приёмы, now)
+  if (box.left !== null && lots === null) throw new Error('Проверьте единицы всех курсов этого препарата. Подтверждённый остаток сохранён.')
   /*
    * Списываем только то, чего расчёт ещё не посчитал.
    *
@@ -757,7 +813,8 @@ export function markTakenAt(
    * расчёт не учитывает.
    */
   const учтено = !!box.leftAt && plannedTs <= now
-  const left = base === null ? null : Math.max(0, base - (учтено ? 0 : toPackUnits({ ...box, doseUnit: курс.doseUnit ?? box.doseUnit }, perTimeOf(курс, plannedTs))))
+  if (lots && !учтено) consumeLots(lots, conversion, now)
+  const remaining = lots && box.stockLots ? snapshotLots(lots, now) : { left: lots && lotTotal(lots) }
   /*
    * Дата подтверждения у первой отметки — время самого приёма, а не «сейчас».
    *
@@ -780,7 +837,7 @@ export function markTakenAt(
   // Объявлять такой журнал полным нельзя: при обмене он спишется повторно.
   const complete = box.stockLedgerVersion === 2 || box.leftAt === undefined ||
     (box.stockUpdatedAt !== undefined && box.stockUpdatedAt === box.leftAt)
-  return { box: { ...box, left, leftAt: отметка, stockUpdatedAt: box.stockUpdatedAt ?? box.leftAt ?? 0, manualDeductions: deductions, stockLedgerVersion: complete ? 2 : undefined }, regimen }
+  return { box: { ...box, ...remaining, leftAt: отметка, stockUpdatedAt: box.stockUpdatedAt ?? box.leftAt ?? 0, manualDeductions: deductions, stockLedgerVersion: complete ? 2 : undefined }, regimen }
 }
 
 /** Соблюдение режима по одному препарату. */
@@ -906,7 +963,13 @@ export function undoTaken(курс: Regimen, at: number, now = Date.now()): Regi
  * заново от сегодняшнего дня.
  */
 export function setLeft(box: Medicine, value: number | null, now: number): Medicine {
+  if (box.stockLots) throw new Error('Укажите остаток каждой партии отдельно.')
   return { ...box, left: value === null ? null : Math.max(0, value), leftAt: now, stockUpdatedAt: now, manualDeductions: undefined, stockLedgerVersion: undefined }
+}
+
+export function setStockLots(box: Medicine, lots: StockLot[], now: number): Medicine {
+  if (lots.some(lot => !Number.isFinite(lot.quantity) || lot.quantity < 0)) throw new Error('Проверьте остаток каждой партии.')
+  return { ...box, ...snapshotLots(lots, now), leftAt: now, stockUpdatedAt: now, manualDeductions: undefined, stockLedgerVersion: undefined }
 }
 
 /**
@@ -937,29 +1000,11 @@ export interface RestockItem {
 
 const REASON_WEIGHT: Record<RestockItem['reason'], number> = { out: 4, expired: 3, low: 2, expiring: 1 }
 
-/**
- * Срок упаковки не создаёт покупку, если запаса хватает на курсы и после
- * последнего годного дня у них не остаётся ни одной запланированной дозы.
- */
-function supplyExpiresAfterCourses(box: Medicine, courses: Dosing[], now: number): boolean {
-  if (box.expires === null || !enoughForCourse(box, courses, now)) return false
-  const firstPostExpiryDay = addDays(new Date(startOfDay(box.expires)), 1).getTime()
-  const active = courses.filter(course => !regimenFinished(course, now, stageOn(course, now)))
-  if (active.length === 0) return false
-  let remainingAfterExpiry = 0
-  for (const course of active) {
-    const end = courseEndDay(course)
-    // An unbounded course or unknown consumption cannot safely suppress a
-    // purchase warning, even if the current estimate covers known doses.
-    if (end === null) return false
-    const daysAfterExpiry = daysBetween(firstPostExpiryDay, end) + 1
-    if (daysAfterExpiry <= 0) continue
-    const need = needForDays([course], now, daysAfterExpiry, firstPostExpiryDay)
-    if (need === null) return false
-    remainingAfterExpiry += need
-    if (remainingAfterExpiry > 0) return false
-  }
-  return true
+// Сумма 30 дробных суточных расходов может превысить целое на несколько
+// единиц машинной точности. Это не повод покупать лишнюю упаковку.
+function ceilQuantity(value: number): number {
+  const nearest = Math.round(value)
+  return Math.abs(value - nearest) <= 128 * Number.EPSILON * Math.max(1, Math.abs(value)) ? nearest : Math.ceil(value)
 }
 
 /**
@@ -979,13 +1024,13 @@ export function restockList(items: Stock[], now: number): RestockItem[] {
     if (intakes.length === 0 || intakes.every((course) => regimenFinished(course, now, stageOn(course, now)))) continue
     const alert = medicineAlert(medicine, intakes, now)
     if (!alert) continue
-    if (alert.kind === 'expiring' && supplyExpiresAfterCourses(medicine, intakes, now)) continue
+    if (alert.kind === 'expiring' && usableForCourse(medicine, intakes, now)) continue
 
-    const consumption = needForDays(intakes, now, RESTOCK_DAYS)
-    const left = alert.kind === 'expired' ? 0 : Math.max(0, projectedLeft(medicine, intakes, now) ?? 0)
     const unit = packUnit(medicine)
-    const rawNeed = consumption === null ? null : Math.max(0, consumption - left)
-    const need = rawNeed === null ? null : unit === 'мл' || unit === 'г' ? Math.ceil(rawNeed * 100) / 100 : Math.ceil(rawNeed)
+    const rawNeed = forecastStock(medicine, intakes, now, RESTOCK_DAYS)?.missing ?? null
+    if (medicine.stockLots && alert.kind === 'expiring' && rawNeed === 0) continue
+    const precision = unit === 'мл' || unit === 'г' ? 100 : 1
+    const need = rawNeed === null ? null : ceilQuantity(rawNeed * precision) / precision
 
     list.push({ medicine, reason: alert.kind, need: need === 0 ? null : need })
   }
@@ -1058,14 +1103,17 @@ export function restockText(
  * купленная через неделю после последней правки, добавляла бы себе ещё и эти
  * семь дней. Та же причина, по которой расчётный остаток берёт отметка приёма.
  */
-export function addPack(box: Medicine, приёмы: Dosing[], now: number, size?: number): Medicine {
+export function addPack(box: Medicine, приёмы: Dosing[], now: number, size?: number, expires: number | null = null): Medicine {
   const pack = size ?? box.packSize
   if (!pack || !Number.isFinite(pack) || pack <= 0) return box
-  const projected = projectedLeft(box, приёмы, now)
+  if (expires !== null && (!Number.isFinite(expires) || expires < startOfDay(now))) {
+    throw new Error('Проверьте срок новой упаковки. Указанный месяц уже прошёл.')
+  }
+  const projected = projectedLots(box, приёмы, now)
   if (projected === null && box.left !== null) throw new Error('Нельзя прибавить упаковку к неизвестному остатку. Проверьте единицы курсов или укажите общий остаток вручную.')
   return {
     ...box,
-    left: Math.round(((projected ?? 0) + pack) * 1e6) / 1e6,
+    ...snapshotLots([...(projected ?? []), { quantity: pack, expires }], now),
     leftAt: now,
     // Купленная пачка становится обычной: и кнопка, и список покупок должны
     // говорить о той упаковке, которую человек берёт сейчас, а не о той,
@@ -1079,7 +1127,7 @@ export function addPack(box: Medicine, приёмы: Dosing[], now: number, size
 /** Сколько упаковок купить: в аптеке спрашивают пачками, а не таблетками. */
 export function packsNeeded(box: Pick<Medicine, 'packSize'>, need: number | null): number | null {
   if (need === null || !box.packSize || box.packSize <= 0) return null
-  return Math.ceil(need / box.packSize)
+  return ceilQuantity(need / box.packSize)
 }
 
 /**
@@ -1102,10 +1150,10 @@ export function displayAlert(
   const supply = supplyDays(box, приёмы, now)
   // Полосу запаса заменяет строка «хватит до конца курса»: полоса меряет запас
   // месяцами, а вопрос стоит только до последнего дня назначения.
-  const enough = enoughForCourse(box, приёмы, now)
+  const enough = usableForCourse(box, приёмы, now)
   const showSupply = supply !== null && main?.kind !== 'expired' && !enough
 
-  const expiry = daysToExpiry(box, now)
+  const expiry = projectedExpiry(box, приёмы, now)
   const expirySoon: MedicineAlert | null =
     expiry === null
       ? null

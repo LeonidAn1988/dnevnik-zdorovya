@@ -1,4 +1,5 @@
-import { useDeferredValue, useEffect, useMemo, useRef } from 'react'
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { onEditorFocus } from './editorFocus'
 import { useDraftState } from './useDraftState'
 import type { IntakeSlot, Medicine, Person, Regimen } from '../types'
 import {
@@ -6,6 +7,7 @@ import {
   formatCount,
   needUntilEnd,
   effectiveLeft,
+  availableLeft,
   isEstimated,
   medicineAlert,
   perDayOf,
@@ -16,6 +18,7 @@ import {
   shortForm,
   stageOn,
   timesOf,
+  trackedSince,
   soonDaysOf,
   type Stock,
 } from '../logic/medicines'
@@ -23,7 +26,7 @@ import { buildCalendar, countCalendarEvents } from '../logic/calendar'
 import { download } from '../logic/io'
 
 import { describeRhythm } from '../logic/rhythm'
-import { describeEnd, describeSchedule, regimenFinished, repeatRegimen, type Dosing } from '../logic/regimen'
+import { describeEnd, describeSchedule, formatDay, regimenFinished, repeatRegimen, type Dosing } from '../logic/regimen'
 import { packUnit } from '../logic/units'
 import { ChevronIcon, PillIcon, PlusIcon, SearchIcon } from './icons'
 import { attentionOn, type Attention } from '../logic/attention'
@@ -33,6 +36,7 @@ import { sameSubstance, sameSubstanceText, type SameSubstance } from '../logic/d
 import { byPurpose, matchNote, purposesOf, searchStock, stockForPerson, type CabinetHit } from '../logic/cabinet'
 import { alertText, ALERT_TONE, KindTag, MedicineNudge, Restock, Supply } from './Medicines'
 import { MedicineCard } from './MedicineCard'
+import { BackBar } from './bits'
 import { MedicineForm } from './MedicineForm'
 import { RegimenForm } from './RegimenForm'
 
@@ -155,12 +159,12 @@ export function Cabinet({
   people: Person[]
   activePerson: string
   /** Возвращает идентификатор коробки: у новой он появляется при записи. */
-  onSave: (item: Medicine) => Promise<string>
+  onSave: (item: Medicine, expected?: Medicine) => Promise<string>
   /** Сохранить курс приёма — свой экран, своя запись. */
-  onSaveRegimen: (next: Regimen) => Promise<void>
-  onDelete: (id: string) => Promise<void>
+  onSaveRegimen: (next: Regimen, expected: Regimen | null, medicine: Medicine, continuation?: Regimen) => Promise<void>
+  onDelete: (item: Medicine, reviewed: readonly Regimen[]) => Promise<void>
   /** Прекратить приём, оставив коробку в аптечке. */
-  onStopRegimen: (id: string) => Promise<void>
+  onStopRegimen: (course: Regimen) => Promise<void>
   /** Выбранные аптеки: кнопки поиска у препарата и в списке покупок. */
   pharmacies?: readonly string[]
   /**
@@ -246,15 +250,20 @@ export function Cabinet({
   const отложенный = useDeferredValue(query)
   const семья = people.length > 1
   const now = Date.now()
-  const видимые = useMemo(() => stockForPerson(stock, personFilter, now), [stock, personFilter, now])
+  const [includeHidden, setIncludeHidden] = useDraftState('cabinet:includeHidden', false)
+  const selectedStock = useMemo(() => stockForPerson(stock, personFilter, now), [stock, personFilter, now])
+  const hiddenCount = selectedStock.filter(item => item.box.hidden).length
+  const видимые = useMemo(() => вид === 'boxes' && !includeHidden
+    ? selectedStock.filter(item => !item.box.hidden)
+    : selectedStock, [selectedStock, вид, includeHidden])
   const покупки = useMemo(() => stockForPerson(stock, personFilter, now, true), [stock, personFilter, now])
   const имяЧеловека = (id: string) => people.find((p) => p.id === id)?.name?.trim() || 'Без имени'
 
   // На широком экране общий блок аптечки закрепляется под липкой шапкой.
   // На телефоне шапка уезжает, поэтому блок занимает верхнюю кромку экрана.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const sticky = stickyRef.current
-    const header = sticky?.closest('.app')?.querySelector<HTMLElement>('.topbar')
+    const header = sticky?.closest('.app')?.querySelector<HTMLElement>('.topbar, .orb-bar')
     if (!sticky || !header) return
 
     const mobile = window.matchMedia('(max-width: 640px), (pointer: coarse) and (max-width: 900px)')
@@ -269,7 +278,7 @@ export function Cabinet({
       observer.disconnect()
       mobile.removeEventListener('change', updateOffset)
     }
-  }, [card?.id, card?.edit, form?.id, regimen?.id])
+  }, [card?.id, card?.edit, form?.id, regimen?.id, !!form, !!regimen])
   /**
    * Кто принимает эту коробку.
    *
@@ -295,6 +304,10 @@ export function Cabinet({
   // Прокрутку возвращаем сами: наверх стек не смотрит, а список из полутора
   // десятков коробок, открывшийся в начале, ощущается как потеря места.
   const глубже = card !== null || form !== null || regimen !== null
+  const editor = form ? 'medicine' : regimen ? 'course' : null
+  useLayoutEffect(() => {
+    if (editor) window.scrollTo({ left: 0, top: 0, behavior: 'instant' })
+  }, [editor])
   useEffect(() => {
     if (былоГлубже.current && !глубже) {
       requestAnimationFrame(() => window.scrollTo({ top: scrollRef.current }))
@@ -359,8 +372,8 @@ export function Cabinet({
     [найдено],
   )
 
-  const всеПриёмы = useMemo(() => видимые.flatMap((item) => item.intakes)
-    .filter((course) => personFilter === null || course.person === personFilter), [видимые, personFilter])
+  const всеПриёмы = useMemo(() => selectedStock.flatMap((item) => item.intakes)
+    .filter((course) => personFilter === null || course.person === personFilter), [selectedStock, personFilter])
   const events = useMemo(() => countCalendarEvents(всеПриёмы, now), [всеПриёмы, now])
   // Сводим по действующему веществу то, что лежит дома: совпадение у разных
   // людей — не ошибка, у каждого своё назначение, но знать о нём стоит.
@@ -371,8 +384,12 @@ export function Cabinet({
   if (form) {
     const открытая = stock.find((item) => item.box.id === form.id)
     const item = открытая?.box
+    if (form.id && !item) return <div className="card">
+      <BackBar onBack={onBack} />
+      <p role="alert">Препарат удалён. Вернитесь в аптечку и проверьте список.</p>
+    </div>
     return (
-      <div className="card">
+      <div className="card" ref={stickyRef}>
         <div className="card__head">
           <h2>{item ? 'Изменить препарат' : 'Новый препарат'}</h2>
         </div>
@@ -380,7 +397,7 @@ export function Cabinet({
           medicine={item}
           draftOwner={personFilter ?? activePerson}
           onSave={async (next) => {
-            const id = await onSave(next)
+            const id = await onSave(next, item)
             // Свежая коробка ведёт в свою карточку, а не обратно в список.
             // Раньше курс заводился в этой же форме, и «сохранить» значило
             // «готово». Теперь коробка — только половина дела: на карточке
@@ -399,8 +416,12 @@ export function Cabinet({
 
   if (regimen) {
     const правим = regimens.find((r) => r.id === regimen.id)
+    if (regimen.id && !правим) return <div className="card">
+      <p role="alert">Курс удалён. Вернитесь в аптечку и проверьте список.</p>
+      <button type="button" className="btn" onClick={onBack}>В аптечку</button>
+    </div>
     return (
-      <div className="card">
+      <div className="card" ref={stickyRef} onFocusCapture={onEditorFocus}>
         <div className="card__head">
           <h2>{правим ? 'Курс приёма' : repeatTemplate ? 'Повтор курса' : 'Новый курс приёма'}</h2>
         </div>
@@ -420,15 +441,15 @@ export function Cabinet({
           reviewing={reviewingCourse}
           onReview={onReviewCourse}
           onEditReview={onBack}
-          onSave={async (next) => {
-            await onSaveRegimen(next)
+          onSave={async (next, medicine, continuation) => {
+            await onSaveRegimen(next, правим ?? null, medicine, continuation)
             if (!next.id) { setCourseFilter('all'); setВид('courses') }
             if (!regimen.returnTo) (onExitCourse ?? onBack)()
           }}
           onStop={
             правим
               ? async () => {
-                  await onStopRegimen(правим.id)
+                  await onStopRegimen(правим)
                   onBack()
                 }
               : undefined
@@ -447,19 +468,19 @@ export function Cabinet({
     return (
       <MedicineCard
         stock={opened}
+        linked={regimens.filter(row => row.medicineId === opened.box.id)}
         owner={ктоПринимает(opened)}
         people={people}
         pharmacies={pharmacies}
         onBack={onBack}
         onSave={onSave}
         onOpenRegimen={(id) => {
-          scrollRef.current = window.scrollY
           onOpenRegimen(id, opened.box.id)
         }}
         editLeft={card?.edit === 'left'}
         onEdit={() => onEditCard(opened.box.id)}
-        onDelete={async () => {
-          await onDelete(opened.box.id)
+        onDelete={async (expected, reviewed) => {
+          await onDelete(expected, reviewed)
           onBack()
         }}
       />
@@ -546,7 +567,11 @@ export function Cabinet({
             <button
               type="button"
               className="cabinet__add"
-              onClick={() => (вид === 'courses' ? onOpenRegimen(null) : onAdd())}
+              onClick={() => {
+                scrollRef.current = window.scrollY
+                if (вид === 'courses') onOpenRegimen(null)
+                else onAdd()
+              }}
               data-tour="cab-add"
               aria-label={вид === 'courses' ? 'Завести курс приёма' : 'Добавить препарат'}
               title={вид === 'courses' ? 'Завести курс приёма' : 'Добавить препарат'}
@@ -558,6 +583,10 @@ export function Cabinet({
 
         {вид === 'boxes' && (
           <>
+        {hiddenCount > 0 && <button className="btn btn--sm" type="button" aria-pressed={includeHidden}
+          onClick={() => setIncludeHidden(!includeHidden)}>
+          {includeHidden ? 'Не показывать скрытые' : 'Показать скрытые'} ({hiddenCount})
+        </button>}
         {/* Поиск появляется, когда искать уже есть в чём. На трёх коробках
             поле ввода — лишний рубеж между человеком и списком. */}
         {!compactControls && (видимые.length >= ПОИСК_ОТ || query.trim() !== '') && cabinetSearch}
@@ -595,7 +624,7 @@ export function Cabinet({
           </details>
         )}
 
-        {!loading && видимые.length === 0 && (
+        {!loading && selectedStock.length === 0 && (
           <div className="chart__empty">
             {personFilter === null
               ? 'Аптечка пуста. Добавьте препараты и их остатки. Курс приёма включит прогноз запаса и список покупок.'
@@ -619,7 +648,7 @@ export function Cabinet({
                 item={item}
                 concept={compactControls}
                 now={now}
-                owner={ктоПринимает(item)}
+                owner={[item.box.hidden && 'Скрыто из запасов', ктоПринимает(item)].filter(Boolean).join(' · ') || null}
                 same={совпадения.get(item.box.id)}
                 why={объяснения.get(item.box.id) ?? null}
                 // Чужую коробку открываем как есть, не переключая человека.
@@ -735,7 +764,9 @@ function CourseRow({
   кто: string | null
   onOpen: () => void
 }) {
-  const расписание = describeSchedule(timesOf(приём, now), describeRhythm(приём.rhythm), perDayOf(приём, now))
+  const start = trackedSince(приём, now)
+  const showDay = Math.max(start, now)
+  const расписание = describeSchedule(timesOf(приём, showDay), describeRhythm(приём.rhythm), perDayOf(приём, showDay))
   const конец = regimenFinished(приём, now, stageOn(приём, now))
     ? (приём.stoppedAt !== undefined ? describeEnd(приём, now) : 'Курс завершён')
     : describeEnd(приём, now)
@@ -750,7 +781,7 @@ function CourseRow({
           <ChevronIcon />
         </span>
         {кто && <span className="pill__sub">{кто}</span>}
-        <span className="pill__sub">{расписание || 'расписание не задано'}</span>
+        <span className="pill__sub">{start > now && `С ${formatDay(start)} · `}{расписание || 'расписание не задано'}</span>
         {/* Про бессрочный курс молчим. Сказать «бессрочно» вслух на каждой
             строке — значит выстроить колонку из одного слова: у людей с
             гипертонией и диабетом бессрочны почти все курсы, и на этом фоне
@@ -798,6 +829,10 @@ export function CabinetRow({
   const { alert, showSupply, enough } = displayAlert(medicine, item.intakes, now)
   const supply = supplyDays(medicine, item.intakes, now)
   const left = effectiveLeft(medicine, item.intakes, now)
+  const available = availableLeft(medicine, item.intakes, now)
+  const usable = available !== null && (medicine.stockLots || available !== left)
+    ? `Доступно сегодня ${formatCount(available)} ${packUnit(medicine)}`
+    : ''
   const estimated = isEstimated(medicine, item.intakes, now)
   // Ритм и автосписание — свойства курса, а не коробки. Двух разных ритмов на
   // одной коробке в строке списка не показать, поэтому берём первый: случай
@@ -819,6 +854,7 @@ export function CabinetRow({
             <span className="stock-row__fact"><span>{ended ? 'В запасе' : 'Осталось'}</span><strong>{quantity}</strong></span>
             {need !== null && <span className="stock-row__fact"><span>{active.length > 1 ? 'На все курсы нужно' : 'На курс нужно'}</span><strong>{formatCount(need)} {packUnit(medicine)}</strong></span>}
           </span>
+          {usable && <span className="stock-row__owner">{usable}</span>}
           {owner && <span className="stock-row__owner">{owner}</span>}
           {describeRhythm(первый?.rhythm) && <span className="stock-row__owner">{describeRhythm(первый?.rhythm)}</span>}
           {enough && active.length > 0 && <span className="stock-row__status"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor"/><path d="m7 12 3 3 7-7" fill="none" stroke="var(--surface)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>Хватит до конца курса</span>}
@@ -849,6 +885,7 @@ export function CabinetRow({
             owner ?? '',
             shortForm(medicine.form),
             left === null ? '' : `${estimated ? '≈ ' : ''}${left} ${packUnit(medicine)}`,
+            usable,
             // Ритм — в строке списка, а не только в карточке: по этому списку
             // собираются в аптеку, и «через день» меняет, сколько покупать.
             describeRhythm(первый?.rhythm) ?? '',

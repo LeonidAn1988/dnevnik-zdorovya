@@ -7,7 +7,8 @@
  */
 
 import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, Tombstone } from '../types'
-import { firstPerson } from '../logic/people'
+import { firstPerson, ProfileChangedError } from '../logic/people'
+import type { IntakeWrite, RegimenWrite } from '../logic/regimen'
 import { platform } from '../platform/ports'
 import { DEFAULT_PAIRING_KEY } from '../ble/protocol'
 import { normalizeInterfaceStyle } from '../logic/appearance'
@@ -94,16 +95,8 @@ export async function loadSettings(): Promise<Settings> {
   const hasExistingDiary = !stored && (await Promise.all([
     getAllMeasurements(), getAllMedicines(), getAllRegimens(), getAllLabs(),
   ])).some(items => items.length > 0)
-  const merged = {
-    ...DEFAULT_SETTINGS,
-    ...(stored ?? {}),
-    // Старые установки и неизвестные значения сохраняют привычный интерфейс.
-    interfaceStyle: !stored && !hasExistingDiary ? 'rhythm' as const : normalizeInterfaceStyle(stored?.interfaceStyle),
-    userNames: { ...DEFAULT_SETTINGS.userNames, ...(stored?.userNames ?? {}) },
-    // Разделы мержатся по полю: у копии, снятой до появления настройки, их нет,
-    // и без слияния все разделы разом пропали бы из навигации.
-    sections: { ...DEFAULT_SETTINGS.sections, ...(stored?.sections ?? {}) },
-  }
+  const merged = settingsWithDefaults(stored ?? {})
+  if (!stored && !hasExistingDiary) merged.interfaceStyle = 'rhythm'
 
   /*
    * Первый человек заводится сам, и это не может подождать.
@@ -143,8 +136,60 @@ export async function loadSettings(): Promise<Settings> {
   return готово
 }
 
-export function saveSettings(settings: Settings): Promise<void> {
-  return platform().storage.saveSettings(settings)
+function settingsWithDefaults(stored: Partial<Settings>): Settings {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    interfaceStyle: normalizeInterfaceStyle(stored.interfaceStyle),
+    userNames: { ...DEFAULT_SETTINGS.userNames, ...stored.userNames },
+    sections: { ...DEFAULT_SETTINGS.sections, ...stored.sections },
+  }
+}
+
+export async function saveSettings(settings: Settings): Promise<void> {
+  await platform().storage.saveSettings(settings)
+}
+
+function sameSetting(a: unknown, b: unknown): boolean {
+  return Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b)
+}
+
+// Retry only edits that are still visible. A stale selection must never win
+// over a later successful choice, even when both were made in this tab.
+export function pendingSettingsBase(before: Settings, proposed: Settings, visible: Settings): Settings | undefined {
+  const keys = new Set([...Object.keys(before), ...Object.keys(proposed)] as (keyof Settings)[])
+  const base = { ...visible }
+  let pending = false
+  for (const key of keys) {
+    if (sameSetting(before[key], proposed[key]) || !sameSetting(proposed[key], visible[key])) continue
+    pending = true
+    if (Object.hasOwn(before, key)) Object.assign(base, { [key]: before[key] })
+    else delete base[key]
+  }
+  return pending ? base : undefined
+}
+
+/** Unchanged fields come from storage, even if a different tab changed them.
+ * Never merge two incompatible edits to the roster, timers or other groups. */
+export async function saveSettingsChange(before: Settings, proposed: Settings, explicitSelection = false): Promise<Settings> {
+  const keys = new Set([...Object.keys(before), ...Object.keys(proposed)] as (keyof Settings)[])
+  const changes = [...keys].filter(key => (explicitSelection && key === 'activePerson') || !sameSetting(before[key], proposed[key]))
+  const saved = await platform().storage.saveSettings(proposed, row => {
+    const current = settingsWithDefaults(row)
+    if (!current.people.length && before.people.length) throw new ProfileChangedError()
+    for (const key of changes) {
+      if (key !== 'activePerson' && !sameSetting(current[key], before[key]) &&
+          !sameSetting(current[key], proposed[key])) {
+        throw new ProfileChangedError('Настройки изменились в другой вкладке. Проверьте их и повторите правку.')
+      }
+      if (Object.hasOwn(proposed, key)) Object.assign(current, { [key]: proposed[key] })
+      else delete current[key]
+    }
+    if (!current.people.some(person => person.id === current.activePerson)) throw new ProfileChangedError()
+    return current
+  })
+  // Keep stable references when no other tab has changed the settings.
+  return !saved || sameSetting(saved, proposed) ? proposed : saved
 }
 
 export function deletePerson(person: string, fallback: Settings): Promise<Settings> {
@@ -155,6 +200,14 @@ export function deletePerson(person: string, fallback: Settings): Promise<Settin
 
 export function getAllMedicines(): Promise<Medicine[]> {
   return platform().storage.allMedicines()
+}
+
+export function saveMedicineEdit(item: Medicine, expected?: Medicine) {
+  return platform().storage.saveMedicineEdit(item, expected)
+}
+
+export function deleteMedicineWithCourses(expected: Medicine, reviewed: readonly Regimen[]) {
+  return platform().storage.deleteMedicineWithCourses(expected, reviewed)
 }
 
 export function putMedicine(item: Medicine, stamp = true, requireWrite = false): Promise<void> {
@@ -189,21 +242,21 @@ export function getAllRegimens(): Promise<Regimen[]> {
   return platform().storage.allRegimens()
 }
 
-export function putRegimen(item: Regimen, stamp = true, requireWrite = false): Promise<void> {
+export function putRegimen(item: Regimen, stamp = true, requireWrite = false, guard?: RegimenWrite): Promise<void> {
   // До первой правки новой сборкой фиксируем версию прежнего расписания.
   // Иначе отметка приёма/смена владельца штампует updatedAt и делает старое
   // расписание свежее намеренно очищенного на другом телефоне.
   if (!item.legacySchedule && item.scheduleUpdatedAt === undefined) {
     item = { ...item, scheduleUpdatedAt: item.updatedAt ?? 0 }
   }
-  return platform().storage.putRegimen(item, stamp, requireWrite)
+  return platform().storage.putRegimen(item, stamp, requireWrite, guard)
 }
 
-export function putIntake(regimen: Regimen, medicine?: Medicine): Promise<void> {
+export function putIntake(regimen: Regimen, medicine?: Medicine, guard?: IntakeWrite): Promise<void> {
   if (!regimen.legacySchedule && regimen.scheduleUpdatedAt === undefined) {
     regimen = { ...regimen, scheduleUpdatedAt: regimen.updatedAt ?? 0 }
   }
-  return platform().storage.putIntake(regimen, medicine)
+  return platform().storage.putIntake(regimen, medicine, guard)
 }
 
 export function deleteRegimen(id: string): Promise<void> {

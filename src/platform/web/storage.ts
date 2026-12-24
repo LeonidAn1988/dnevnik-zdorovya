@@ -10,8 +10,10 @@
 
 import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, Tombstone } from '../../types'
 import type { StoragePort } from '../ports'
+import { deleteMedicineWithCourses, saveMedicineEdit } from './medicineEdits'
 import type { LegacyMedicine } from '../../logic/split'
 import { splitBox } from '../../logic/split'
+import { hasIntakeHistory, RegimenConflictError, sameCourseMedicine } from '../../logic/regimen'
 import { accumulateMergeLog, emptyMergeLog, FamilyDeletedPersonError, mergeDiary, type Diary, type MergeResult } from '../../logic/merge'
 import { collapsePersonal, mergePeople, personDeletionBlockers, ProfileChangedError, readingOwnerId } from '../../logic/people'
 import { normalizeSettings } from '../../logic/settings'
@@ -39,6 +41,31 @@ function sameMeasurement(current: Measurement, expected: Measurement): boolean {
   const fields = Object.entries(expected)
   return Object.keys(current).length === fields.length &&
     fields.every(([key, value]) => Object.hasOwn(current, key) && Object.is(Reflect.get(current, key), value))
+}
+
+// Две операции могут получить одну миллисекунду updatedAt. Сверяем также
+// всю вложенную историю, расписание и расход, независимо от порядка ключей.
+function sameSnapshot(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+      a.every((value, i) => sameSnapshot(value, b[i]))
+  }
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length &&
+    keys.every(key => Object.hasOwn(b, key) && sameSnapshot(Reflect.get(a, key), Reflect.get(b, key)))
+}
+
+function assertCourseWrite(actual: Regimen | undefined, expected: Regimen | null, item: Regimen) {
+  if (!sameSnapshot(actual ?? null, expected) || (actual?.stoppedAt !== undefined &&
+      (item.stoppedAt === undefined || item.stoppedAt > actual.stoppedAt))) {
+    throw new RegimenConflictError(actual?.stoppedAt !== undefined)
+  }
+  if (actual && hasIntakeHistory(actual) &&
+      (actual.medicineId !== item.medicineId || (actual.person && actual.person !== item.person))) {
+    throw new Error('В курсе есть история. Для другого человека или препарата создайте новый курс.')
+  }
 }
 
 /** Ordinary writes do not guess a new owner after a profile changes. */
@@ -574,13 +601,14 @@ export const webStorage: StoragePort = {
     return tx<Partial<Settings> | undefined>(META, 'readonly', (s) => s.get('settings'))
   },
 
-  async saveSettings(settings) {
+  async saveSettings(proposed, reconcile) {
     const db = await openDb()
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<Settings>((resolve, reject) => {
       const transaction = db.transaction([META, CGM_SESSIONS], 'readwrite')
+      let committed: Settings
       let failure: unknown
       const abort = (error: unknown) => { failure = error; transaction.abort() }
-      transaction.oncomplete = () => resolve()
+      transaction.oncomplete = () => resolve(committed)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Настройки не сохранены.'))
       const meta = transaction.objectStore(META)
       const roster = meta.get('settings')
@@ -588,6 +616,7 @@ export const webStorage: StoragePort = {
       deleted.onsuccess = () => {
         try {
           const current = roster.result as Partial<Settings> | undefined
+          const settings = reconcile ? reconcile(current ?? {}) : proposed
           const currentIds = new Set(current?.people?.map(person => person.id))
           const nextIds = new Set(settings.people.map(person => person.id))
           const deletedIds = new Set<string>(deleted.result ?? [])
@@ -604,7 +633,8 @@ export const webStorage: StoragePort = {
           const next = current?.mergedPeople
             ? { ...settings, mergedPeople: { ...settings.mergedPeople, ...current.mergedPeople } }
             : settings
-          writeRoster(transaction, META, normalizeSettings(next), abort)
+          committed = normalizeSettings(next)
+          writeRoster(transaction, META, committed, abort)
         } catch (error) { abort(error) }
       }
     })
@@ -713,6 +743,15 @@ export const webStorage: StoragePort = {
     return tx<Medicine[]>(MEDICINES, 'readonly', (s) => s.getAll())
   },
 
+  async saveMedicineEdit(item, expected) {
+    return saveMedicineEdit(await openDb(), item, expected)
+  },
+
+  async deleteMedicineWithCourses(expected, reviewed) {
+    const db = await openDb()
+    return deleteMedicineWithCourses(db, expected, reviewed, await installIdOf(db))
+  },
+
   /** Препарат. Удалённый обратно не пускаем — по той же причине, что измерения. */
   async putMedicine(item, stamp = true, requireWrite = false) {
     if (stamp) item = { ...item, updatedAt: Date.now() }
@@ -748,27 +787,46 @@ export const webStorage: StoragePort = {
   },
 
   /** Курс приёма. Удалённый обратно не пускаем — по той же причине, что коробки. */
-  async putRegimen(item, stamp = true, requireWrite = false) {
+  async putRegimen(item, stamp = true, requireWrite = false, guard) {
     if (stamp) item = { ...item, updatedAt: Date.now() }
+    const next = guard?.continuation
+    if (next && (!guard?.expected || next.id === item.id || next.person !== item.person ||
+        next.medicineId !== item.medicineId || hasIntakeHistory(next) || item.stoppedAt === undefined)) {
+      throw new Error('Проверьте начало следующего периода курса.')
+    }
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction([META, REGIMENS, TOMBSTONES], 'readwrite')
+      const transaction = db.transaction([META, REGIMENS, MEDICINES, TOMBSTONES], 'readwrite')
       let failure: unknown = null
       const abort = (error: unknown) => { failure = error; transaction.abort() }
       // A user edit must also reject a concurrently deleted medicine.
       // Imports retain their historical skip semantics for the course itself.
       const ids = requireWrite ? [item.id, item.medicineId] : [item.id]
+      if (next) ids.push(next.id)
       let pending = ids.length
       let removed = false
       withCurrentProfiles(transaction, [item.person], () => {
+        // Запросы завершаются в порядке постановки в одну транзакцию.
+        // Последняя проверка удаления видит результаты всех чтений ниже.
+        const courses = transaction.objectStore(REGIMENS)
+        const current = guard ? courses.get(item.id) : null
+        const duplicate = next ? courses.get(next.id) : null
+        const box = guard && (requireWrite || guard.medicine) ? transaction.objectStore(MEDICINES).get(item.medicineId) : null
         for (const id of ids) {
           const ask = transaction.objectStore(TOMBSTONES).get(id)
           ask.onsuccess = () => {
             removed ||= !!ask.result
             if (--pending) return
             try {
-              if (removed && requireWrite) throw new Error('Курс или препарат удалён на другом устройстве. Вернитесь в аптечку и обновите список.')
-              if (!removed) transaction.objectStore(REGIMENS).put(item)
+              if ((removed && requireWrite) || (box && !box.result)) throw new Error('Курс или препарат удалён на другом устройстве. Вернитесь в аптечку и обновите список.')
+              if (removed) return
+              if (guard?.medicine && !sameCourseMedicine(guard.medicine, box!.result)) {
+                throw new RegimenConflictError(false, true)
+              }
+              if (guard) assertCourseWrite(current!.result, guard.expected, item)
+              if (duplicate?.result) throw new RegimenConflictError(false)
+              courses.put(item)
+              if (next) courses.add(next)
             } catch (error) { abort(error) }
           }
         }
@@ -779,7 +837,7 @@ export const webStorage: StoragePort = {
     })
   },
 
-  async putIntake(regimen, medicine) {
+  async putIntake(regimen, medicine, guard) {
     if (medicine && medicine.id !== regimen.medicineId) throw new Error('Препарат не соответствует курсу')
     const stamp = Date.now()
     const db = await openDb()
@@ -789,11 +847,17 @@ export const webStorage: StoragePort = {
       let removed = false
       let failure: unknown = null
       const abort = (error: unknown) => { failure = error; transaction.abort() }
+      const current = guard ? transaction.objectStore(REGIMENS).get(regimen.id) : null
+      const box = guard ? transaction.objectStore(MEDICINES).get(regimen.medicineId) : null
       const completeCheck = (request: IDBRequest) => {
         removed ||= !!request.result
         if (--pending) return
         try {
           if (removed) throw new Error('Препарат или курс удалён')
+          if (guard) {
+            assertCourseWrite(current!.result, guard.expected, regimen)
+            if (!sameSnapshot(box!.result, guard.medicine)) throw new RegimenConflictError(false)
+          }
           transaction.objectStore(REGIMENS).put({...regimen, updatedAt: stamp})
           if (medicine) transaction.objectStore(MEDICINES).put({...medicine, updatedAt: stamp})
         } catch (error) { abort(error) }

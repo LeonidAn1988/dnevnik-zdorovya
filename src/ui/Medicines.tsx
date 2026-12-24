@@ -100,6 +100,7 @@ export function alertText(alert: MedicineAlert, medicine: Medicine): string {
     case 'low':
       return alert.days === 0 ? 'Хватит меньше чем на день' : `Хватит на ${days(alert.days)}`
     case 'expiring':
+      if (medicine.stockLots) return alert.days === 0 ? 'Сегодня истекает срок одной из партий' : `Одна из партий годна ещё ${days(alert.days)}`
       return `Годен до конца ${monthYear(medicine.expires!)}`
   }
 }

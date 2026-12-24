@@ -28,6 +28,7 @@
     "test:course-repeat": "node tests/course-repeat-ui.mjs",
     "test:cabinet": "node tests/cabinet-integration.mjs",
     "test:cabinet-loading": "node tests/cabinet-loading-ui.mjs",
+    "test:diary-edits": "node tests/profile-switch-ui.mjs && node tests/course-revisions-ui.mjs && node tests/cabinet-integrity-ui.mjs && node tests/cabinet-editor-focus-ui.mjs && node tests/cabinet-spacing-ui.mjs",
     "test:settings": "node tests/settings-ui.mjs",
     "test:charts": "node tests/charts-ui.mjs",
     "test:meals": "node tests/intake-meals-ui.mjs",

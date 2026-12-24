@@ -5,6 +5,8 @@ import type { Medicine, QuantityUnit } from '../types'
 import { expiryToMonth, monthToExpiry } from '../logic/medicines'
 import { FORM_GROUPS, normalize, variantsOf, type Drug, type DrugVariant } from '../logic/drugs'
 import { NumberField } from './NumberField'
+import { RemainingField, remainingError } from './RemainingField'
+import { onEditorFocus, revealEditorField } from './editorFocus'
 import { Field } from './bits'
 import { DrugPicker, VariantPicker } from './DrugPicker'
 import { MenuButton } from './Picker'
@@ -28,6 +30,12 @@ import { PURPOSE_HINTS, suggestPurpose } from '../logic/cabinet'
 
 /** Псевдовариант в списке форм: за ним прячется свободный ввод. */
 const СВОЯ_ФОРМА = '\u0000своя'
+
+function warningError(value: string) {
+  if (value.trim() && (!Number.isInteger(Number(value)) || Number(value) < 0 || Number(value) > 365)) {
+    return 'Срок предупреждения: целое число от 0 до 365 дней.'
+  }
+}
 
 /**
  * Форма коробки. Раскрывается на месте, как и правка измерения: модальное окно
@@ -85,6 +93,8 @@ export function MedicineForm({
   const [purposeOpen, setPurposeOpen] = useState(false)
   const [warningsOpen, setWarningsOpen] = useState(false)
   const [warningFocus, setWarningFocus] = useState<'supply' | 'expiry' | null>(null)
+  const [checkWarnings, setCheckWarnings] = useState(false)
+  const leftRef = useRef<HTMLInputElement>(null)
   const supplyWarningRef = useRef<HTMLInputElement>(null)
   const expiryWarningRef = useRef<HTMLInputElement>(null)
   /** Группа формы сужает поиск: человек держит коробку и знает, таблетки это или мазь. */
@@ -103,6 +113,7 @@ export function MedicineForm({
   const [expiryWarning, setExpiryWarning] = draft.field('expiryWarning', String(medicine?.expiryWarningDays ?? ''))
   const [unitConfirmed, setUnitConfirmed] = draft.field('unitConfirmed', false)
   const unitsChanged = !!medicine && (stockUnit !== initialUnits.stockUnit || doseUnit !== initialUnits.doseUnit)
+  const separateLots = !!medicine?.stockLots
   const chosenVariant = variants.find((variant) => variant.form === form)
   const knownDoses = chosenVariant?.doses ?? (variants.length === 1 ? variants[0].doses : [])
   const requiresPackChoice = packs.length > 0 && ['piece', 'sachet', 'ampoule'].includes(stockUnit)
@@ -112,15 +123,21 @@ export function MedicineForm({
   useEffect(() => {
     if (!warningFocus || !purposeOpen || !warningsOpen) return
     const input = warningFocus === 'supply' ? supplyWarningRef.current : expiryWarningRef.current
-    input?.focus()
+    if (input) {
+      input.focus({ preventScroll: true })
+      revealEditorField(input)
+    }
     setWarningFocus(null)
   }, [warningFocus, purposeOpen, warningsOpen])
   const chooseForm = (next: string, drugName = name) => {
     setForm(next)
     if (medicine) return
     const inferred = newMedicineUnits(drugName,next)
+    if (stockUnit !== inferred.stockUnit) setLeft('')
+    if (stockUnit !== inferred.stockUnit || doseUnit !== inferred.doseUnit) setDropsPerMl('')
     setStockUnit(inferred.stockUnit); setDoseUnit(inferred.doseUnit)
     setPackSize('')
+    setPackPicked(false)
   }
   const единицы = unitsOf({ form, stockUnit, doseUnit })
   const капельВоФлаконе = dosesInPack({
@@ -146,34 +163,43 @@ export function MedicineForm({
       setError('Без названия препарат не найти в списке.')
       return
     }
+    if (separateLots && (stockUnit !== initialUnits.stockUnit || numberOrNull(left) !== medicine?.left)) {
+      setError('Сначала проверьте каждую партию через «Поправить остаток» в карточке препарата.')
+      return
+    }
     if (unitsChanged && !unitConfirmed) { setError('Подтвердите единицы и заново проверьте остаток и размер упаковки. Старые курсы сохранят прежние единицы; проверьте их отдельно.'); return }
-    if (left.trim() && (numberOrNull(left) === null || numberOrNull(left)! < 0)) {
-      setError('Остаток должен быть числом не меньше нуля. Если он неизвестен, оставьте поле пустым.'); return
+    if (remainingError(left)) {
+      setError(null)
+      leftRef.current?.focus()
+      return
     }
     if (packSize.trim() && (numberOrNull(packSize) === null || numberOrNull(packSize)! <= 0)) {
       setError('Размер упаковки должен быть положительным числом.'); return
     }
     if ((dropsPerMl.trim() || doseUnit === 'drop') && (numberOrNull(dropsPerMl) === null || numberOrNull(dropsPerMl)! <= 0)) { setError('Укажите положительное число капель в 1 мл из инструкции к этому препарату.'); return }
-    const invalidWarning = (value: string) => value.trim() !== '' && (!Number.isInteger(Number(value)) || Number(value) < 0 || Number(value) > 365)
-    const invalidSupplyWarning = invalidWarning(supplyWarning)
-    const invalidExpiryWarning = invalidWarning(expiryWarning)
+    const invalidSupplyWarning = warningError(supplyWarning)
+    const invalidExpiryWarning = warningError(expiryWarning)
     if (invalidSupplyWarning || invalidExpiryWarning) {
       setPurposeOpen(true)
       setWarningsOpen(true)
       setWarningFocus(invalidSupplyWarning ? 'supply' : 'expiry')
-      setError('Срок предупреждения: целое число от 0 до 365 дней.')
+      setCheckWarnings(true)
+      setError(null)
       return
     }
     writing.current = true
     setBusy(true)
     setError(null)
     try {
+      const expiry = medicine && month === (medicine.expires ? expiryToMonth(medicine.expires) : '')
+        ? medicine.expires : monthToExpiry(month)
+      const recount = unitsChanged || numberOrNull(left) !== (medicine?.left ?? null)
       const коробка: Medicine = {
         ...medicine,
         stockUnit, doseUnit,
         manualDeductions: unitsChanged || numberOrNull(left) !== (medicine?.left ?? null) ? undefined : medicine?.manualDeductions,
         stockLedgerVersion: unitsChanged || numberOrNull(left) !== (medicine?.left ?? null) ? undefined : medicine?.stockLedgerVersion,
-        stockUpdatedAt: unitsChanged || numberOrNull(left) !== (medicine?.left ?? null) ? Date.now() : medicine?.stockUpdatedAt,
+        stockUpdatedAt: recount || expiry !== (medicine?.expires ?? null) ? Date.now() : medicine?.stockUpdatedAt,
         supplyWarningDays: supplyWarning.trim() ? Number(supplyWarning) : undefined,
         expiryWarningDays: expiryWarning.trim() ? Number(expiryWarning) : undefined,
         id: medicine?.id ?? '',
@@ -189,7 +215,7 @@ export function MedicineForm({
         // смене формы выпуска.
         dropsPerMl: numberOrNull(dropsPerMl) ?? undefined,
         left: numberOrNull(left),
-        expires: month ? monthToExpiry(month) : null,
+        expires: expiry,
         note: note.trim() || undefined,
         purpose: purpose.trim() || undefined,
         regNumber: medicine?.regNumber,
@@ -223,7 +249,7 @@ export function MedicineForm({
   }
 
   return (
-    <form onSubmit={submit} className="stack" style={{ gap: 'var(--space-4)' }}>
+    <form onSubmit={submit} onFocusCapture={onEditorFocus} className="stack" style={{ gap: 'var(--space-4)' }}>
       {/* Кнопки закреплены сверху. Форма препарата — самый длинный экран
           приложения: расписание, ритм, схема доз, сроки, примечание. Внизу
           «Сохранить» приходилось искать прокруткой, а на полпути человек не
@@ -419,12 +445,12 @@ export function MedicineForm({
 
       <div className="grid grid--two">
         <Field label="Запас измеряется в">
-          <select aria-label="Запас измеряется в" value={stockUnit} onChange={e => { const next = e.target.value as QuantityUnit; setStockUnit(next); setDoseUnit(next); setLeft(''); setPackSize(''); setUnitConfirmed(false) }}>
+          <select aria-label="Запас измеряется в" value={stockUnit} disabled={separateLots} onChange={e => { const next = e.target.value as QuantityUnit; setStockUnit(next); setDoseUnit(next); setLeft(''); setPackSize(''); setPackPicked(false); setDropsPerMl(''); setUnitConfirmed(false) }}>
             {Object.entries(UNIT_LABELS).filter(([u]) => u !== 'drop').map(([u,label]) => <option value={u} key={u}>{label}</option>)}
           </select>
         </Field>
         <Field label="Расход за приём в">
-          <select aria-label="Расход за приём в" value={doseUnit} onChange={e => { setDoseUnit(e.target.value as QuantityUnit); setUnitConfirmed(false) }}>
+          <select aria-label="Расход за приём в" value={doseUnit} onChange={e => { setDoseUnit(e.target.value as QuantityUnit); setDropsPerMl(''); setUnitConfirmed(false) }}>
             {[stockUnit, ...(stockUnit === 'ml' ? ['drop' as const] : [])].map(u => <option value={u} key={u}>{UNIT_LABELS[u]}</option>)}
           </select>
         </Field>
@@ -498,25 +524,14 @@ export function MedicineForm({
       {/* Единица рядом с числом: «10» у флакона капель это миллилитры, а у
           пачки таблеток штуки, и по самому полю не догадаться. Расход в день
           спрашивает курс приёма — он же знает расписание. */}
-      <div style={{ maxWidth: '11rem' }}>
-        <NumberField
-          label="Осталось"
-          value={left}
-          onChange={setLeft}
-          placeholder="30"
-          min={0}
-          step={0.1}
-          decimals={2}
-          max={999}
-          start={30}
-          unit={единицы.pack}
-          size="compact"
-        />
-      </div>
+      {separateLots ? <p className="muted">У препарата несколько сроков годности. Измените остаток и срок каждой партии через «Поправить остаток» в карточке. Единицу запаса можно сменить, когда останется одна партия.</p> : <>
+      <RemainingField label="Осталось" value={left} onChange={setLeft}
+        inputRef={leftRef} unit={единицы.pack} error={remainingError(left)} />
 
       <Field label="Годен до — месяц с упаковки">
         <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
       </Field>
+      </>}
 
       <details className="medicine-extra-details" open={purposeOpen} onToggle={event => setPurposeOpen(event.currentTarget.open)}>
       <summary>Назначение и напоминания</summary>
@@ -544,8 +559,10 @@ export function MedicineForm({
         <summary>Когда предупреждать об этом препарате</summary>
         <p className="muted">Пустое поле — общая настройка. 0 — в день окончания. Предупреждение о покупке появляется при наличии действующего курса.</p>
         <div className="grid grid--two">
-          <NumberField inputRef={supplyWarningRef} label="До конца запаса, дней" value={supplyWarning} onChange={setSupplyWarning} min={0} max={365} start={7} placeholder="Общее" />
-          <NumberField inputRef={expiryWarningRef} label="До конца годности, дней" value={expiryWarning} onChange={setExpiryWarning} min={0} max={365} start={7} placeholder="Общее" />
+          <NumberField inputRef={supplyWarningRef} label="До конца запаса, дней" value={supplyWarning} onChange={setSupplyWarning}
+            error={checkWarnings ? warningError(supplyWarning) : undefined} min={0} max={365} start={7} placeholder="Общее" />
+          <NumberField inputRef={expiryWarningRef} label="До конца годности, дней" value={expiryWarning} onChange={setExpiryWarning}
+            error={checkWarnings ? warningError(expiryWarning) : undefined} min={0} max={365} start={7} placeholder="Общее" />
         </div>
       </details>
       {/* Полка в шкафу, а не диагноз: «мы держим это от давления», а не «вам

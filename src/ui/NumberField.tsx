@@ -1,4 +1,5 @@
 import { useId, useRef } from 'react'
+import { revealEditorField } from './editorFocus'
 
 /**
  * Поле для числа с шагом.
@@ -34,6 +35,8 @@ export function NumberField({
   inputRef,
   required,
   autoFocus,
+  error,
+  hint,
 }: {
   label: string
   value: string
@@ -57,6 +60,8 @@ export function NumberField({
   inputRef?: React.Ref<HTMLInputElement>
   required?: boolean
   autoFocus?: boolean
+  error?: string
+  hint?: string
 }) {
   const id = useId()
   /**
@@ -99,6 +104,7 @@ export function NumberField({
   const показать = (поле: HTMLInputElement) => {
     const подвинуть = () => {
       if (document.activeElement !== поле) return
+      if (поле.closest('form')) return revealEditorField(поле)
       const r = поле.getBoundingClientRect()
       // Снизу мешает не только клавиатура. Панель вкладок закреплена поверх
       // содержимого, и поле, формально попавшее в окно, всё равно оказывалось
@@ -119,10 +125,13 @@ export function NumberField({
     onChange((prev) => {
       const previous = Number(prev.replace(',', '.'))
       // С пустого поля первое касание ставит типичное значение, а не шагает от него.
-      if (!Number.isFinite(previous) || prev.trim() === '') {
+      if (prev.trim() === '') {
         return decimals > 0 ? start.toFixed(decimals).replace('.', ',') : String(start)
       }
-      const next = Math.min(max, Math.max(min, previous + direction * step))
+      if (!Number.isFinite(previous)) return prev
+      // Если вручную введено число за границей, шаг к ней не должен
+      // мгновенно отбросить весь избыток.
+      const next = direction === 1 ? Math.min(max, previous + step) : Math.max(min, previous - step)
       return decimals > 0 ? next.toFixed(decimals).replace('.', ',') : String(Math.round(next))
     })
   }
@@ -168,7 +177,8 @@ export function NumberField({
           placeholder={placeholder}
           required={required}
           autoFocus={autoFocus}
-          aria-describedby={unit ? `${id}-unit` : undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error || hint ? `${id}-description` : undefined}
         />
         <button
           type="button"
@@ -180,6 +190,11 @@ export function NumberField({
           +
         </button>
       </div>
+      {error ? (
+        <div className="numfield__error" id={`${id}-description`} role="alert">{error}</div>
+      ) : hint ? (
+        <span className="muted" id={`${id}-description`}>{hint}</span>
+      ) : null}
     </div>
   )
 }

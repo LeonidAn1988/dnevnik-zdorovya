@@ -12,6 +12,7 @@
 
 import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, SoundScreen, Tombstone } from '../types'
 import type { DiskFile } from '../logic/yandex'
+import type { IntakeWrite, RegimenWrite } from '../logic/regimen'
 import type { ImportResult } from '../logic/io'
 import type { RestoreResult } from '../logic/restore'
 import type { Diary, Incoming, MergeResult } from '../logic/merge'
@@ -196,13 +197,16 @@ export interface StoragePort {
   labPhotoBytes(): Promise<number>
   clearMeasurements(): Promise<void>
   loadSettings(): Promise<Partial<Settings> | undefined>
-  saveSettings(settings: Settings): Promise<void>
+  /** Reconcile an edit with the current row inside the same write transaction. */
+  saveSettings(settings: Settings, reconcile?: (current: Partial<Settings>) => Settings): Promise<Settings>
   /** Check owned data and remove an empty profile in one write transaction. */
   deletePerson(person: string, fallback: Settings): Promise<Settings>
   /** Resolve ownership from current records and commit the identity change atomically. */
   mergePeopleData(change: { loser: string; winner: string; dropMeasurements?: boolean }, fallback: Settings): Promise<Settings>
 
   allMedicines(): Promise<Medicine[]>
+  saveMedicineEdit(item: Medicine, expected?: Medicine): Promise<{ box: Medicine; linked: Regimen[] }>
+  deleteMedicineWithCourses(expected: Medicine, reviewed: readonly Regimen[]): Promise<void>
   /** `stamp` — как у измерений: ложно только при восстановлении из копии. */
   putMedicine(item: Medicine, stamp?: boolean, requireWrite?: boolean): Promise<void>
   deleteMedicine(id: string): Promise<void>
@@ -214,9 +218,9 @@ export interface StoragePort {
    * Пока они лежали вместе, аптечка не могла быть общей на дом.
    */
   allRegimens(): Promise<Regimen[]>
-  putRegimen(item: Regimen, stamp?: boolean, requireWrite?: boolean): Promise<void>
+  putRegimen(item: Regimen, stamp?: boolean, requireWrite?: boolean, guard?: RegimenWrite): Promise<void>
   /** Commit the intake and shared stock together; either both persist or neither does. */
-  putIntake(regimen: Regimen, medicine?: Medicine): Promise<void>
+  putIntake(regimen: Regimen, medicine?: Medicine, guard?: IntakeWrite): Promise<void>
   deleteRegimen(id: string): Promise<void>
 
   /**

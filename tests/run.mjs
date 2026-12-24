@@ -31,6 +31,9 @@ execFileSync(
 )
 
 const suites = [
+  ['Аптечка, покупки и сроки годности', await import('./cabinet-integrity.test.mjs')],
+  ['Сохранение настроек из нескольких вкладок', await import('./settings-transaction.test.mjs')],
+  ['Изменение курса с проверкой исходной версии', await import('./course-transaction.test.mjs')],
   ['Атомарное восстановление и фото', await import('./restore-atomic.test.mjs')],
   ['Регрессии полного аудита 18 октября', await import('./total-audit-fixes.test.mjs')],
   ['Атомарное семейное слияние', await import('./family-atomic-merge.test.mjs')],

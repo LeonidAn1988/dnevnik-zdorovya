@@ -182,7 +182,7 @@ function LabForm({
                     <option value="">Не привязывать</option>
                     {скурсом.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.stoppedAt !== undefined ? 'Приём прекращён' : 'Курс до'} {formatDay(regimenEndDay(r)!)}
+                        {r.stoppedAt !== undefined && r.stoppedAt <= now ? 'Приём прекращён' : 'Курс до'} {formatDay(regimenEndDay(r)!)}
                       </option>
                     ))}
                   </select>

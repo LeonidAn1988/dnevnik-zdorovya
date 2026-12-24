@@ -49,10 +49,12 @@ export function RhythmPicker({
   value,
   onChange,
   now,
+  preview,
 }: {
   value: Rhythm | undefined
   onChange: (next: Rhythm | undefined) => void
   now: number
+  preview?: string
 }) {
   const режим = режимОт(value)
   const правило = normalizeRhythm(value)
@@ -78,7 +80,7 @@ export function RhythmPicker({
     onChange({ weekdays: дни.includes(id) ? дни.filter((d) => d !== id) : [...дни, id] })
   }
 
-  const ближайшие = describeUpcoming(value, now)
+  const ближайшие = preview ?? describeUpcoming(value, now)
   // У дней недели подпись кнопки ничего не говорит о выборе — «По дням недели»
   // одинаково звучит и для понедельника, и для всей недели. Правило словами
   // ставится перед датами: человек, переключившийся сюда и не заметивший, что

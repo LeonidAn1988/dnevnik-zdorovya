@@ -36,6 +36,7 @@
     "test:cgm": "node tests/cgm-history-ui.mjs && node tests/cgm-report-ui.mjs",
     "test:cgm-demo": "node tests/cgm-demo-ui.mjs",
     "test:linx-offline": "node tests/linx-offline.mjs && node tests/notification-cgm.mjs && node tests/linx-export.mjs",
+    "test:linx-live": "node tests/account-signals.mjs && node tests/linx-listener.mjs && node tests/linx-live.mjs && node tests/linx-panel.mjs && node tests/linx-receive.mjs",
     "test:linx-export": "node tests/linx-export-ui.mjs",
     "test:cgm-native": "node tests/cgm-native.mjs && node tests/cgm-parity.mjs && node tests/cgm-notice.mjs",
     "test:numeric": "node tests/numeric-report-ui.mjs",

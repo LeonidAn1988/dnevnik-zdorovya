@@ -1,0 +1,73 @@
+.linx-settings,
+.linx-banner {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.linx-settings > summary {
+  min-height: 48px;
+  color: var(--accent-text);
+}
+
+.linx-settings > .stack {
+  gap: var(--space-3);
+  padding-block: var(--space-2) var(--space-4);
+  max-width: 68ch;
+}
+
+.linx-banner-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+
+.linx-state,
+.linx-time {
+  color: var(--text-secondary);
+  font-size: var(--fs-1);
+}
+
+.linx-state {
+  display: block;
+}
+
+.linx-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin-block: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-block: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-primary);
+}
+
+.linx-message {
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+
+.linx-warning {
+  color: var(--warning-text);
+  font-weight: 600;
+}
+
+.linx-banner-value {
+  font-size: var(--fs-3);
+}
+
+.linx-time {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+  margin-top: var(--space-1);
+  text-wrap: pretty;
+}
+
+.linx-banner .btn {
+  min-height: 48px;
+  margin-inline-start: auto;
+}

@@ -38,7 +38,20 @@ const minPart = 128 * 1024
 const maxPart = 360 * 1024
 const maxParts = MAX_ACCOUNT_BYTES / minPart
 type Bytes = Uint8Array<ArrayBuffer>
-type Verb = 'create' | 'join' | 'invite' | 'revoke' | 'leave' | 'read' | 'get' | 'put' | 'missing' | 'commit'
+type Verb =
+  | 'pair'
+  | 'signal'
+  | 'watch'
+  | 'create'
+  | 'join'
+  | 'invite'
+  | 'revoke'
+  | 'leave'
+  | 'read'
+  | 'get'
+  | 'put'
+  | 'missing'
+  | 'commit'
 
 function check(test: unknown): asserts test {
   if (!test) throw new AccountError('invalid')
@@ -135,7 +148,10 @@ async function post(
   checkAbort(signal)
   const controller = new AbortController()
   const abort = () => controller.abort()
-  const timer = setTimeout(abort, action === 'read' ? 25_000 : 15_000)
+  const timer = setTimeout(
+    abort,
+    action === 'read' || action === 'watch' ? 25_000 : action === 'signal' ? 8_000 : 15_000
+  )
   signal?.addEventListener('abort', abort, { once: true })
   try {
     const res = await fetch(link.endpoint + '/v2/' + action, {
@@ -160,6 +176,15 @@ async function post(
         const denied = await reply(res, 256)
         if (Object.keys(denied).length === 0) throw new AccountError(action === 'join' ? 'invite' : 'revoked')
         throw new AccountError('invalid')
+      }
+      if (res.status === 409 && ['pair', 'signal', 'watch'].includes(action)) {
+        if (
+          res.headers.get('cache-control')?.includes('no-store') &&
+          res.headers.get('content-type')?.startsWith('application/json') &&
+          !Object.keys(await reply(res, 256)).length
+        )
+          throw new AccountError('conflict')
+        throw new AccountError('network')
       }
       await res.body?.cancel().catch(() => undefined)
       if (res.status === 404) throw new AccountError('unsupported')
@@ -202,7 +227,9 @@ async function derive(input: Bytes, salt: string, context: string) {
 
 async function keys(link: AccountLink) {
   const { cipher, other } = await derive(decode(link.key), link.id, 'data')
-  const index = await crypto.subtle.importKey('raw', other, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const index = await crypto.subtle.importKey('raw', other, { name: 'HMAC', hash: 'SHA-256' }, false, [
+    'sign',
+  ])
   return { cipher, index }
 }
 
@@ -248,7 +275,11 @@ async function invitation(endpoint: string, value: string) {
   return { cipher, token, id: await digest(token) }
 }
 
-export async function createAccount(address: string, setupKey: string, signal?: AbortSignal): Promise<AccountLink> {
+export async function createAccount(
+  address: string,
+  setupKey: string,
+  signal?: AbortSignal
+): Promise<AccountLink> {
   const endpoint = endpointOf(address)
   const setup = setupKey.replace(/[\s-]/g, '').toLowerCase()
   if (setup && !/^[a-f0-9]{32}$/.test(setup)) throw new AccountError('setup')
@@ -339,7 +370,12 @@ function list(value: unknown): asserts value is string[] {
 /** A single CAS commits all chunks, or none. A lost ACK is recovered by
  * reading the head again. Never advance the local base before an ACK. */
 export async function writeAccount(link: AccountLink, expected: number, data: string, signal?: AbortSignal) {
-  check(validAccountLink(link) && count(expected) && expected < Number.MAX_SAFE_INTEGER && typeof data === 'string')
+  check(
+    validAccountLink(link) &&
+      count(expected) &&
+      expected < Number.MAX_SAFE_INTEGER &&
+      typeof data === 'string'
+  )
   checkAbort(signal)
   const { cipher, index } = await keys(link)
   const { names, parts } = await partition(index, data, signal)
@@ -413,4 +449,55 @@ export async function readAccount(
   }
   checkAbort(signal)
   return { revision, peer, data: parts.join('') }
+}
+
+// A separate, short-lived stream. The relay sees neither the selected person
+// nor the reading, and a new pairing has a different key and associated data.
+function eventNonce(value: unknown): value is string {
+  return typeof value === 'string' && /^[\w-]{22}$/.test(value) && encode(decode(value)) === value
+}
+
+export async function activePair(link: AccountLink, signal?: AbortSignal) {
+  const { pair } = await post(link, 'pair', {}, signal)
+  check(token(pair))
+  return pair
+}
+
+async function eventCipher(link: AccountLink, pair: string) {
+  check(token(pair))
+  return (await derive(decode(link.key), link.id, 'linx/' + pair)).cipher
+}
+
+export async function sendEvent(
+  link: AccountLink,
+  pair: string,
+  nonce: string,
+  event: unknown,
+  signal?: AbortSignal
+) {
+  check(eventNonce(nonce))
+  const plain = utf8.encode(JSON.stringify(event))
+  check(plain.length <= 1024)
+  // Pad both warnings and values to the same size, including the profile key.
+  const data = new Uint8Array(1024).fill(32)
+  data.set(plain)
+  const packet = await seal(await eventCipher(link, pair), 'signal/' + pair + '/' + nonce, data)
+  const ack = await post(link, 'signal', { pair, nonce, packet }, signal)
+  check(ack.nonce === nonce)
+}
+
+export async function watchEvent(link: AccountLink, pair: string, after: string, signal?: AbortSignal) {
+  check(token(pair) && (after === '' || eventNonce(after)))
+  const result = await post(link, 'watch', { pair, after, wait: true }, signal)
+  if (Object.keys(result).length === 0) return null
+  const { packet, nonce } = result
+  check(eventNonce(nonce) && nonce !== after && typeof packet === 'string' && packet.length <= 1500)
+  const plain = await open(await eventCipher(link, pair), 'signal/' + pair + '/' + nonce, packet)
+  check(plain.length === 1024)
+  try {
+    const event: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain))
+    return { nonce, event }
+  } catch {
+    throw new AccountError('invalid')
+  }
 }

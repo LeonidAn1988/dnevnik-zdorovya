@@ -16,11 +16,12 @@ const fixture = await build({
     resolveDir: process.cwd(),
     contents: `
     import { webStorage } from './src/platform/web/storage'
+    import { activePair, sendEvent } from './src/account/transport'
     import { captureAccount, storedAccount } from './src/platform/web/account'
     import { DEFAULT_SETTINGS } from './src/db/store'
     import { markTakenAt, setLeft, undoTaken } from './src/logic/medicines'
     import { dosings } from './src/logic/regimen'
-    window.fixture = { storage: webStorage, captureAccount, storedAccount, DEFAULT_SETTINGS, markTakenAt, setLeft, undoTaken, dosings }
+    window.fixture = { activePair, sendEvent, storage: webStorage, captureAccount, storedAccount, DEFAULT_SETTINGS, markTakenAt, setLeft, undoTaken, dosings }
   `,
   },
   format: 'iife',
@@ -276,6 +277,31 @@ try {
   await area(phone).getByText('Два устройства подключены').waitFor()
   assert.equal(await phone.locator('.account-code').count(), 0)
   await check(phone, 'paired')
+  // An incoming message must also be visible in the actual day view,
+  // outside the settings card and without writing a measurement.
+  await area(pc).locator('.linx-settings summary').click()
+  await click(pc, 'Включить приём LinX')
+  await area(pc).getByText('Остановить приём LinX', { exact: true }).waitFor()
+  await pc.goto(origin, { waitUntil: 'domcontentloaded', timeout: 45000 })
+  await pc.locator('.orbit-home').waitFor()
+  await phone.evaluate(async (nonce) => {
+    const { storedAccount, sendEvent, activePair } = window.fixture
+    const { link, base } = await storedAccount()
+    const pair = await activePair(link)
+    const now = Date.now()
+    await sendEvent(link, pair, nonce, {
+      person: base.people[0].id, alert: 'low', postedAt: now, receivedAt: now, nonce,
+    })
+  }, randomBytes(16).toString('base64url'))
+  await pc.locator('.linx-banner').getByText('LinX сообщает о низком сахаре').waitFor()
+  await shot(pc, 'linx-orbit')
+  await pc.getByRole('button', { name: 'Скрыть сообщение LinX' }).click()
+  await panel(pc)
+  await area(pc).locator('.linx-settings summary').click()
+  await click(pc, 'Остановить приём LinX')
+  await area(pc).getByText('Включить приём LinX', { exact: true }).waitFor()
+  assert.equal((await data(pc)).cgmSamples.length, 1)
+  await area(pc).locator('.linx-settings summary').click()
   await pc.evaluate(async () => {
     const { storage, captureAccount } = window.fixture
     const { medicines, regimens } = (await captureAccount()).data

@@ -6,7 +6,8 @@ const out='reviews/evidence/course-medicine';mkdirSync(out,{recursive:true})
 const browser=await chromium.launch(),checks=[],errors=[]
 async function db(page){return page.evaluate(async()=>{const db=await new Promise(resolve=>{const r=indexedDB.open('omron-bp');r.onsuccess=()=>resolve(r.result)});const read=store=>new Promise(resolve=>{const r=db.transaction(store).objectStore(store).getAll();r.onsuccess=()=>resolve(r.result)});const v={medicines:await read('medicines'),regimens:await read('regimens')};db.close();return v})}
 async function fresh(style,scale,count,width=360){
- const context=await browser.newContext({viewport:{width,height:800},hasTouch:true,locale:'ru-RU',timezoneId:'Europe/Moscow'}),page=await context.newPage();page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));await page.route('https://api.github.com/**',r=>r.fulfill({contentType:'application/json',body:'[]'}));await page.route('**/drugs.json',r=>r.fulfill({json:{date:'2026-10-09',forms:['Таблетки','Капсулы'],makers:['Тестовый завод'],items:[{n:'Конкор',i:'Бисопролол',v:[[0,['5 мг'],[30]],[1,['10 мг'],[30]]],m:[0]}]}}));await page.route('**/supplements.json',r=>r.fulfill({json:{date:'2026-10-09',forms:[],makers:[],items:[]}}));await page.clock.install({time:new Date(FROZEN)});await page.goto('http://localhost:5199');await settleAny(page);await seed(page,FROZEN)
+ // Keep the app's offline catalogue from intercepting the fixture after reload.
+ const context=await browser.newContext({serviceWorkers:'block',viewport:{width,height:800},hasTouch:true,locale:'ru-RU',timezoneId:'Europe/Moscow'}),page=await context.newPage();page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));await page.route('https://api.github.com/**',r=>r.fulfill({contentType:'application/json',body:'[]'}));await page.route('**/drugs.json',r=>r.fulfill({json:{date:'2026-10-09',forms:['Таблетки','Капсулы'],makers:['Тестовый завод'],items:[{n:'Конкор',i:'Бисопролол',v:[[0,['5 мг'],[30]],[1,['10 мг'],[30]]],m:[0]}]}}));await page.route('**/supplements.json',r=>r.fulfill({json:{date:'2026-10-09',forms:[],makers:[],items:[]}}));await page.clock.install({time:new Date(FROZEN)});await page.goto('http://localhost:5199');await settleAny(page);await seed(page,FROZEN)
  await page.evaluate(async({style,scale,count,now})=>{const db=await new Promise(resolve=>{const r=indexedDB.open('omron-bp');r.onsuccess=()=>resolve(r.result)});const old=await new Promise(resolve=>{const r=db.transaction('meta').objectStore('meta').get('settings');r.onsuccess=()=>resolve(r.result)});await new Promise(resolve=>{const tx=db.transaction(['meta','medicines','regimens'],'readwrite');tx.objectStore('medicines').clear();tx.objectStore('regimens').clear();for(let i=0;i<count;i++)tx.objectStore('medicines').put({id:`m${i}`,name:i<2?'Конкор':`Препарат ${i}`,dose:i===0?'5 мг':i===1?'10 мг':'',inn:i<2?'Бисопролол':`Вещество ${i}`,maker:i===0?'Мерк':'Тестовый завод',form:'Таблетки',stockUnit:'piece',doseUnit:'piece',left:30,leftAt:now,expires:null});tx.objectStore('meta').put({...old,interfaceStyle:style,textScale:scale,theme:scale==='xlarge'?'dark':'light',guideOffered:true,people:[{id:'p1',name:'Анна',deviceUser:1},{id:'p2',name:'Борис',deviceUser:2}],activePerson:'p1'},'settings');tx.oncomplete=resolve});db.close()},{style,scale,count,now:FROZEN});await page.reload();await settle(page);await go(page,{tab:'Аптечка'});await page.getByRole('group',{name:'Разделы аптечки'}).getByRole('button',{name:/^Курсы/}).click();await page.getByRole('button',{name:'Завести курс приёма',exact:true}).click();return{context,page}
 }
 const search=page=>page.getByRole('searchbox',{name:'Найти препарат в аптечке',exact:true})
@@ -39,7 +40,7 @@ try{
   assert.equal(await dialog(page).getByRole('button',{name:'Добавить в аптечку',exact:true}).isDisabled(),true,'Catalogue result requires explicit release choices')
   await dialog(page).getByRole('group',{name:'Формы выпуска из реестра'}).getByRole('button').first().click()
   await dialog(page).getByRole('group',{name:'Дозировки из реестра'}).getByRole('button',{name:'5 мг',exact:true}).click()
-  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button').click()
+  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button',{name:'30 шт.',exact:true}).click()
   assert.equal(await dialog(page).getByRole('button',{name:'Добавить в аптечку',exact:true}).isDisabled(),true,'The explicit Continue action is still required')
   await dialog(page).getByRole('button',{name:'Продолжить',exact:true}).click()
   await dialog(page).locator('.numfield').filter({hasText:'Осталось'}).locator('input').fill('11')
@@ -47,14 +48,14 @@ try{
   await dialog(page).getByText('Сведения о препарате',{exact:true}).click()
   await dialog(page).getByRole('group',{name:'Формы выпуска из реестра'}).getByRole('button',{name:'Капсулы',exact:true}).click()
   await dialog(page).getByRole('group',{name:'Дозировки из реестра'}).getByRole('button',{name:'10 мг',exact:true}).click()
-  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button').click()
+  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button',{name:'30 шт.',exact:true}).click()
   assert.equal(await dialog(page).getByRole('button',{name:'Добавить в аптечку',exact:true}).isDisabled(),false,'After selecting a new known pack, Save is enabled')
   await dialog(page).locator('.field').filter({hasText:'Как написано на упаковке'}).getByRole('button').click()
   await page.getByRole('dialog',{name:'Форма выпуска'}).getByRole('button',{name:'Таблетки',exact:true}).click()
   assert.equal(await dialog(page).getByLabel('Дозировка, как на упаковке',{exact:true}).inputValue(),'')
   assert.equal(await dialog(page).getByRole('button',{name:'Добавить в аптечку',exact:true}).isDisabled(),true,'Changing the exact form invalidates the previous dose and pack choice')
   await dialog(page).getByRole('group',{name:'Дозировки из реестра'}).getByRole('button',{name:'5 мг',exact:true}).click()
-  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button').click()
+  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button',{name:'30 шт.',exact:true}).click()
   assert.equal(await dialog(page).getByRole('button',{name:'Добавить в аптечку',exact:true}).isDisabled(),false,'Choosing the new form dose and pack restores Save')
   await dialog(page).locator('.field').filter({hasText:'Как написано на упаковке'}).getByRole('button').click()
   assert.equal(await page.locator('dialog[open]').count(),2)
@@ -101,7 +102,7 @@ try{
   await add(page).click();await dialog(page).waitFor();await name(page).fill('Конкор');await dialog(page).getByRole('listbox',{name:'Препараты из реестра'}).getByRole('button').first().click()
   await dialog(page).getByRole('group',{name:'Формы выпуска из реестра'}).getByRole('button').first().click()
   await dialog(page).getByRole('group',{name:'Дозировки из реестра'}).getByRole('button',{name:'5 мг',exact:true}).click()
-  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button').click();await dialog(page).getByRole('button',{name:'Продолжить',exact:true}).click()
+  await dialog(page).getByRole('group',{name:'Размеры упаковки из реестра'}).getByRole('button',{name:'30 шт.',exact:true}).click();await dialog(page).getByRole('button',{name:'Продолжить',exact:true}).click()
   assert.equal(await dialog(page).getByRole('button',{name:'Добавить в аптечку',exact:true}).isDisabled(),false)
   await dialog(page).getByText('Сведения о препарате',{exact:true}).click()
   await dialog(page).locator('.field').filter({hasText:'Как написано на упаковке'}).getByRole('button').click()

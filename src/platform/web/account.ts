@@ -1,4 +1,10 @@
-import type { AccountCapture, AccountData, AccountPhoto, AccountState, SharedSettings } from '../../account/types'
+import type {
+  AccountCapture,
+  AccountData,
+  AccountPhoto,
+  AccountState,
+  SharedSettings,
+} from '../../account/types'
 import { unused } from '../../account/types'
 import { redirectPerson } from '../../logic/people'
 import { reminderPeopleOf } from '../../logic/reminderAudience'
@@ -97,7 +103,8 @@ function enableAuto(channel: AutoChannel, enable?: () => void | boolean): Promis
     const linked = meta.getKey(ACCOUNT_STATE)
     linked.onsuccess = () => {
       try {
-        if (linked.result !== undefined) throw new Error('Сначала отключите обмен с аккаунтом на этом устройстве.')
+        if (linked.result !== undefined)
+          throw new Error('Сначала отключите обмен с аккаунтом на этом устройстве.')
         // The legacy Disk key lives outside IDB. Invoke its synchronous setter
         // under the same exclusive lock as account creation. A stale connection
         // attempt can return false to leave the prior pause intact.
@@ -267,7 +274,8 @@ export function validateAccountTransition(previous: AccountData, next: AccountDa
   }
   if (!(allowBlank && unused(previous))) {
     for (const { id } of previous.people) {
-      if (!next.people.some((p) => p.id === id) && !removed.has(id) && !next.settings.mergedPeople?.[id]) missing()
+      if (!next.people.some((p) => p.id === id) && !removed.has(id) && !next.settings.mergedPeople?.[id])
+        missing()
     }
   }
   const owners = new Map(previous.cgmSessions.map((row) => [row.sensor, row.person]))
@@ -411,5 +419,30 @@ export async function commitAccount(
       },
       abort
     )
+  })
+}
+
+// Check current membership and consent against the same snapshot. A deleted
+// profile must not continue sending through an old native queue.
+export function liveAccount(device: string, person: string) {
+  return transaction<AccountState['link'] | null>([META], 'readonly', (tx, done) => {
+    const meta = tx.objectStore(META)
+    const account = meta.get(ACCOUNT_STATE)
+    const settings = meta.get(SETTINGS)
+    settings.onsuccess = () => {
+      const current = account.result as AccountState | undefined
+      const roster = settings.result as Settings | undefined
+      done(
+        current?.link.device === device &&
+          current.revision > 0 &&
+          !current.pendingJoin &&
+          !current.closing &&
+          !current.pendingRevocation &&
+          roster?.people.some((p) => p.id === person) &&
+          current.base?.people.some((p) => p.id === person)
+          ? current.link
+          : null
+      )
+    }
   })
 }

@@ -1,3 +1,5 @@
+import { useLinxLive } from './account/useLinxLive'
+import { LinxBanner, LinxSettings } from './ui/LinxLive'
 import { useAccount } from './account/useAccount'
 import { AccountPanel } from './ui/AccountPanel'
 import { useDiarySettings, loadDiarySettings } from './ui/useDiarySettings'
@@ -1382,6 +1384,7 @@ export default function App() {
     if (tab !== 'glucose' || person?.id !== glucoseReminderHint) setGlucoseReminderHint(null)
   }, [tab, person?.id, glucoseReminderHint])
   const profileName = person ? distinctName(settings.people, person) : 'Я'
+  const linx = useLinxLive(account.status, !!account.background?.enabled, person?.id ?? '', profileName)
   const courseOwner = settings.people.find(p => p.id === (courseDraftOwner ?? открытыйКурс?.personId))
   const cabinetPersonId = settings.people.some((p) => p.id === cabinetPerson) ? cabinetPerson : null
 
@@ -1839,6 +1842,7 @@ export default function App() {
           длинных карточек и работает даже при выключенном «Обзоре». */}
       {stack.length === 1 && TABS.some(item => item.key === tab) && <UpdateNudge состояние={обновление} />}
       {saveBanner}
+      <LinxBanner live={linx} />
       {account.status.connected && (account.status.review || account.status.error) &&
         stack.length === 1 && tab === visibleTabs[0].key &&
         <button type="button" className="online-summary no-print" onClick={() => openSettingsPage('online')}>
@@ -2431,7 +2435,7 @@ export default function App() {
           aria-label={открытыйЧеловек ? distinctName(settings.people, settings.people.find(p => p.id === открытыйЧеловек)) : подэкранНастроек ? SUBSCREEN_TITLE[подэкранНастроек] : 'Настройки'}>
         <Settings
           online={<>
-            <AccountPanel account={account} autoBackup={!!backup.target}
+            <AccountPanel account={account} linx={<LinxSettings live={linx} />} autoBackup={!!backup.target}
               familyConnected={family.cloud.connected || family.sources.length > 0} />
             <OnlinePanel key={person?.id} online={online} name={profileName} />
           </>}

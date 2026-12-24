@@ -60,7 +60,7 @@ export function createRelay({
     'https://localhost', 'http://localhost:5199', 'http://127.0.0.1:5199',
     'https://localhost:5199', 'https://127.0.0.1:5199',
   ],
-  maxChannels = 32, maxWaiters = 8, pollMs = 20_000,
+  maxChannels = 32, maxWaiters = 8, pollMs = 20_000, signalMs = 180_000,
   inviteMs = 300_000, idleMs = 86_400_000, snapshotMs = 75_000, requestsPerMinute = 1_200,
 } = {}) {
   const allowed = new Set(origins.map(originAddress))
@@ -70,13 +70,14 @@ export function createRelay({
   bounded(maxChannels, 256)
   bounded(maxWaiters, 16)
   bounded(pollMs, 20_000)
+  bounded(signalMs, 180_000)
   bounded(inviteMs, 300_000)
   bounded(idleMs, 86_400_000)
   bounded(snapshotMs, 75_000)
   bounded(requestsPerMinute, 10_000)
   const channels = new Map()
   const accounts = accountDb ? createAccounts({
-    accountDb, maxWaiters, pollMs, inviteMs, verifier, token, digest, respond,
+    accountDb, maxWaiters, pollMs, signalMs, inviteMs, verifier, token, digest, respond,
   }) : null
   let windowStart = Date.now()
   let requests = 0
@@ -163,7 +164,8 @@ export function createRelay({
     if (upload) uploads++
     let body
     try {
-      const max = accountRoute && (action === 'commit' || action === 'missing') ? 50 * 1024 : 512
+      const max = action === 'signal' ? 6 * 1024
+        : accountRoute && (action === 'commit' || action === 'missing') ? 50 * 1024 : 512
       body = await json(req, upload ? MAX_ENCODED + 512 : max)
     } finally {
       if (upload) uploads--

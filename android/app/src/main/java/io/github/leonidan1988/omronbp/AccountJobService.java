@@ -1,6 +1,5 @@
 package io.github.leonidan1988.omronbp;
 
-import android.annotation.SuppressLint;
 import android.app.job.JobParameters;
 import android.app.job.JobService;
 import android.os.Handler;
@@ -8,13 +7,8 @@ import android.os.Looper;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import java.io.IOException;
 import java.lang.ref.WeakReference;
-import java.util.HashMap;
 import java.util.function.Consumer;
 
 /**
@@ -78,7 +72,7 @@ public final class AccountJobService extends JobService {
         super.onDestroy();
     }
 
-    private final class Active extends WebViewClient implements AccountJobRunner.Page {
+    private final class Active extends PrivateJobPage implements AccountJobRunner.Page {
         final Handler main = new Handler(Looper.getMainLooper());
         final JobParameters params;
         final String epoch;
@@ -108,59 +102,19 @@ public final class AccountJobService extends JobService {
             }
         }
 
-        @SuppressLint("SetJavaScriptEnabled")
-        @SuppressWarnings("deprecation")
+        @Override android.content.Context context() { return getApplicationContext(); }
+        @Override boolean current() { return active == this; }
+        @Override boolean allow(String method, String url) { return AccountJobRunner.allowed(method, url); }
+
         private void open(String device) {
             if (active != this || completing) return;
             try {
                 runner = new AccountJobRunner(device, this);
-                view = new WebView(getApplicationContext());
-                WebSettings settings = view.getSettings();
-                settings.setAllowFileAccess(false);
-                settings.setAllowContentAccess(false);
-                settings.setAllowFileAccessFromFileURLs(false);
-                settings.setAllowUniversalAccessFromFileURLs(false);
-                settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-                settings.setJavaScriptCanOpenWindowsAutomatically(false);
-                settings.setGeolocationEnabled(false);
-                settings.setBlockNetworkImage(true);
-                settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-                settings.setDomStorageEnabled(true);
-                settings.setJavaScriptEnabled(true);
-                view.setWebViewClient(this);
+                view = createView();
                 view.loadUrl(AccountJobRunner.PAGE);
             } catch (RuntimeException unavailable) {
                 finish("retry", null);
             }
-        }
-
-        @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
-            // App-initiated loadUrl does not call this callback. Block every navigation.
-            return true;
-        }
-
-        @Override public WebResourceResponse shouldInterceptRequest(WebView web, WebResourceRequest request) {
-            String url = request.getUrl().toString();
-            if (active == this && !request.isRedirect()) {
-                if (request.isForMainFrame()) {
-                    if (AccountJobRunner.PAGE.equals(url) && "GET".equals(request.getMethod())) {
-                        HashMap<String, String> headers = new HashMap<>();
-                        headers.put("Cache-Control", "no-store");
-                        // The asset itself restricts script-src to its build-time hash.
-                        headers.put("Content-Security-Policy", "frame-ancestors 'none'; form-action 'none'; "
-                                + "connect-src https:; base-uri 'none'; object-src 'none'");
-                        try {
-                            return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers,
-                                    getAssets().open("account-sync.html"));
-                        } catch (IOException missing) {
-                            main.post(() -> finish("invalid", null));
-                        }
-                    }
-                } else if (AccountJobRunner.allowed(request.getMethod(), url)) {
-                    return null;
-                }
-            }
-            return new WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", null, null);
         }
 
         @Override public void onPageFinished(WebView web, String url) {
@@ -219,6 +173,7 @@ public final class AccountJobService extends JobService {
                     }
                     if (active != this) return;
                     boolean retry = plan.finish(epoch, outcome, System.currentTimeMillis());
+                    if ("disconnected".equals(outcome)) LinxSource.clear(service());
                     // Ask JobScheduler for a retry if another one-shot arrived
                     // mid-transfer. Scheduling the same ID before jobFinished
                     // is processed could cancel the job or swallow the edit.

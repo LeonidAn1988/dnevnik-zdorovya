@@ -1,9 +1,10 @@
 // Run from the checkout with Node 24+. Never pass a credential on the command line.
 import { readFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { normalizeOnlineEndpoint } from '../../src/online/transport.ts'
 import {
-  createAccount, inviteDevice, joinAccount, readAccount, writeAccount, revokePeer, leaveAccount,
+  activePair, sendEvent, watchEvent, createAccount, inviteDevice, joinAccount, readAccount, writeAccount, revokePeer, leaveAccount,
 } from '../../src/account/transport.ts'
 
 const phone = 'https://localhost'
@@ -23,6 +24,35 @@ async function cleanUp(owner) {
     catch { await pause(500 * (attempt + 1)) }
   }
   throw new VerifyError('Could not confirm deletion of the synthetic account.')
+}
+
+// Exercise the real v2 client with a synthetic pair. Measure the path to
+// decrypted delivery separately from the publication acknowledgement.
+async function verifySignals(owner, peer) {
+  const pair = await activePair(owner)
+  check(await activePair(peer) === pair, 'Unexpected pairing.')
+  const samples = []
+  let cursor = ''
+  for (let i = 0; i < 20; i++) {
+    const controller = new AbortController()
+    try {
+      const read = watchEvent(peer, pair, cursor, controller.signal).then(result => ({ result, end: performance.now() }))
+      read.catch(() => {})
+      await pause(150)
+      const nonce = randomBytes(16).toString('base64url')
+      const now = Date.now()
+      const event = { person: 'synthetic', nonce, postedAt: now, receivedAt: now,
+        ...(i % 2 ? { alert: 'signal' } : { alert: 'none', unit: 'mmol/L', value: 5.2 }) }
+      const start = performance.now()
+      const [{ result, end }] = await Promise.all([read, sendEvent(owner, pair, nonce, event, controller.signal)])
+      check(result?.nonce === nonce && JSON.stringify(result.event) === JSON.stringify(event) && end >= start,
+        'Live signal did not arrive in order.')
+      samples.push(Math.round(end - start))
+      cursor = nonce
+    } finally { controller.abort() }
+  }
+  samples.sort((a, b) => a - b)
+  return { count: samples.length, p50: (samples[9] + samples[10]) / 2, p95: samples[18], max: samples[19] }
 }
 
 async function verify() {
@@ -85,12 +115,17 @@ async function verify() {
       check(await writeAccount(peer, 1, second) === 2 && puts === 3, 'Incremental write failed.')
       const reply = await readAccount(owner, 1, false, undefined, first)
       check(reply.data === second && reply.revision === 2 && reply.peer, 'Reverse sync failed.')
+      const signalMs = process.argv.includes('--signals') ? await verifySignals(owner, peer) : undefined
       await revokePeer(owner)
+      if (signalMs) {
+        await denied(activePair(owner), 'conflict')
+        await denied(activePair(peer), 'revoked')
+      }
       await denied(readAccount(peer, 2, false), 'revoked')
       await denied(writeAccount(peer, 2, first), 'revoked')
       check(!(await readAccount(owner, 2, false)).peer, 'Revocation failed.')
       check(cors, 'Missing CORS or no-store headers.')
-      return { protected: true, cors, pairing: true, bidirectional: true, conflict: true, revoked: true, publishMs }
+      return { protected: true, cors, pairing: true, bidirectional: true, conflict: true, revoked: true, publishMs, signalMs }
     } finally {
       await cleanUp(owner)
       await denied(readAccount(owner, 0, false), 'revoked')

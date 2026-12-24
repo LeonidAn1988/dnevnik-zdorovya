@@ -13,6 +13,7 @@ import './orbit/home.css'
 import './orbit/day.css'
 import './orbit/fan.css'
 import './styles/online.css'
+import './styles/linx-live.css'
 
 const native = Capacitor.isNativePlatform()
 

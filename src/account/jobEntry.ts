@@ -1,3 +1,4 @@
+import { sendLinx } from './linx'
 import { runAccountJob } from './backgroundJob'
 
 // Loaded from the APK in a dedicated WebView without the Capacitor bridge.
@@ -23,4 +24,19 @@ job.runDiaryJob = (device) => {
       job.diaryJobResult = 'retry'
     })
     .finally(() => clearTimeout(deadline))
+}
+
+// The notification service has its own WebView, independent of the full
+// diary exchange. JS gets a minimal event. The account key stays in IndexedDB.
+type SignalWindow = {
+  linxResult?: string
+  sendLinxEvent: (device: string, pair: string, event: unknown) => void
+}
+const live = window as Window & Partial<SignalWindow>
+live.sendLinxEvent = (device, pair, event) => {
+  if (live.linxResult || transfer.signal.aborted) return
+  live.linxResult = 'running'
+  void sendLinx(device, pair, event, transfer.signal).then((result) => {
+    live.linxResult = result
+  })
 }

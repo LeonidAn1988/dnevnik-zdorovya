@@ -61,7 +61,7 @@ try {
     await page.emulateMedia({ media: 'screen' })
     for (const tab of ['Давление', 'Сахар']) {
       await go(page, { tab })
-      await page.locator('form').first().getByRole('button', { name: /сегодня/ }).click()
+      await page.locator('form').first().getByRole('button', { name: 'Сейчас', exact: true }).click()
       assert.equal(await page.getByLabel('Когда', { exact: true }).getAttribute('type'), 'datetime-local')
     }
     await go(page, { tab: 'Обзор', open: 'Анализы' })

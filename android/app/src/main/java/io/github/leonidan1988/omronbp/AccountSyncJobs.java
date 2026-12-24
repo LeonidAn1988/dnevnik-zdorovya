@@ -33,6 +33,7 @@ public final class AccountSyncJobs extends Plugin {
                     case START -> plan.start(device);
                     case STOP -> {
                         plan.stop(device);
+                        LinxSource.stop(app, device);
                         yield null;
                     }
                     case STATUS, REQUEST -> plan.status(device, command == Command.REQUEST);

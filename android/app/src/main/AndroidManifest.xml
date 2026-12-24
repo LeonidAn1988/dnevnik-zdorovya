@@ -9,6 +9,7 @@
          приложение не видит ни браузеров, ни приложений аптек, и открыть
          ссылку не может вовсе. -->
     <queries>
+        <package android:name="com.microtech.aidexx.mgdl" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -52,7 +53,16 @@
             </intent-filter>
         </activity>
 
-        <!-- Internal timer only. No external glucose broadcasts or notification listener. -->
+        <!-- System callbacks only. Access is granted by Android and the
+             diary separately. No unsolicited broadcasts or sensor access. -->
+        <service
+            android:name=".LinxListener"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <receiver android:name=".cgm.CgmWakeReceiver" android:exported="false" />
 
         <!-- Отдельное согласие на периодический обмен аккаунта v2.

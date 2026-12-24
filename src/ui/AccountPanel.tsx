@@ -214,7 +214,7 @@ function Background({ account }: { account: Account }) {
   )
 }
 
-function Linked({ account }: { account: Account }) {
+function Linked({ account, linx }: { account: Account; linx?: React.ReactNode }) {
   const { status, send } = account
   const [confirmation, confirm] = useState<'revoke' | 'leave'>()
   const [shown, show] = useState(true)
@@ -258,6 +258,7 @@ function Linked({ account }: { account: Account }) {
         </p>
       )}
       <Background account={account} />
+      {linx}
       {owner && !!status.revision && !status.peer && !review && !blocked && (
         <div className="stack">
           {code && (
@@ -340,10 +341,12 @@ function Linked({ account }: { account: Account }) {
 
 export function AccountPanel({
   account,
+  linx,
   familyConnected,
   autoBackup,
 }: {
   account: Account
+  linx?: React.ReactNode
   familyConnected: boolean
   autoBackup: boolean
 }) {
@@ -367,7 +370,7 @@ export function AccountPanel({
           возобновить вручную после отключения аккаунта.
         </p>
       )}
-      {status.connected ? <Linked account={account} /> : <Connect account={account} />}
+      {status.connected ? <Linked account={account} linx={linx} /> : <Connect account={account} />}
       <details className="online-info">
         <summary>Какие данные синхронизируются</summary>
         <p>

@@ -29,13 +29,17 @@ final class AccountJobRunner {
     // Only the account exchange and previously requested disconnection can
     // use the network. A custom HTTPS endpoint may include a path prefix.
     static boolean allowed(String method, String url) {
+        return allowed(method, url, false);
+    }
+
+    static boolean allowed(String method, String url, boolean linx) {
         if (url == null || url.length() > 540 || !("POST".equals(method) || "OPTIONS".equals(method))) return false;
         try {
             URI uri = URI.create(url);
             return "https".equals(uri.getScheme()) && uri.getHost() != null
                     && uri.getUserInfo() == null && uri.getQuery() == null && uri.getFragment() == null
                     && !uri.getRawPath().contains("/../") && !uri.getRawPath().contains("/./")
-                    && uri.getRawPath().matches("/([A-Za-z0-9_~.-]+/)*v2/(read|get|missing|put|commit|revoke|leave)");
+                    && uri.getRawPath().matches("/([A-Za-z0-9_~.-]+/)*v2/" + (linx ? "signal" : "(read|get|missing|put|commit|revoke|leave)"));
         } catch (IllegalArgumentException invalid) {
             return false;
         }

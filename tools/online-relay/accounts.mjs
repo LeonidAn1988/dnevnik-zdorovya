@@ -11,7 +11,8 @@ const MAX_PARTS = MAX_BYTES / (128 * KiB)
 const MAX_ACCOUNTS = 16
 const MAX_ACCOUNT_BYTES = 144 * MiB // a full replacement may coexist with the current head
 const MAX_TOTAL_BYTES = 384 * MiB
-const actions = ['create', 'invite', 'join', 'revoke', 'leave', 'read', 'missing', 'put', 'get', 'commit']
+const actions = ['create', 'invite', 'join', 'revoke', 'leave', 'read', 'missing', 'put', 'get', 'commit',
+  'pair', 'signal', 'watch']
 export const accountActions = new Set(actions.map(action => '/v2/' + action))
 
 function sealed(text, limit) {
@@ -25,7 +26,113 @@ function matches(hash, credential) {
   return !!hash && timingSafeEqual(credential, Buffer.from(hash, 'base64url'))
 }
 
-export function createAccounts({ accountDb, maxWaiters, pollMs, inviteMs, verifier, token, digest, respond }) {
+// An independent short-lived stream in each direction. Packets never enter
+// SQLite, affect the diary revision or wake a /read waiter. Keep deduplication
+// longer than the burst buffer so a retried ACK cannot roll the stream back.
+function createSignals({ maxWaiters, pollMs, signalMs, token, digest, respond }) {
+  const pairs = new Map()
+  let waiting = 0
+  const nonceOk = value => typeof value === 'string' && /^[\w-]{22}$/.test(value) &&
+    Buffer.from(value, 'base64url').toString('base64url') === value
+  const stream = () => ({ events: [], watchers: new Set(), timer: undefined })
+
+  function expire(line) {
+    const now = performance.now()
+    while (line.events[0]?.until <= now) line.events.shift()
+  }
+
+  function arm(line) {
+    if (line.timer || !line.events.length) return
+    line.timer = setTimeout(() => {
+      line.timer = undefined
+      expire(line)
+      arm(line)
+    }, Math.ceil(line.events[0].until - performance.now())).unref()
+  }
+
+  function drop(id, deleted = false) {
+    const pair = pairs.get(id)
+    if (!pair) return
+    pairs.delete(id)
+    for (const line of [pair.toOwner, pair.toPeer]) {
+      clearTimeout(line.timer)
+      line.events.length = 0
+      for (const watcher of line.watchers) {
+        watcher.release()
+        respond(watcher.res, !deleted && line === pair.toOwner ? 409 : 410)
+      }
+    }
+  }
+
+  function watch(pair, line, res, after, wait) {
+    const index = line.events.findIndex(e => e.nonce === after)
+    // On first use, missed history or expiry, start with the latest event.
+    // A current cursor drains a short burst in order, even during reconnect.
+    const event = line.events[index]?.packet ? line.events[index + 1] : line.events.at(-1)
+    if (event) return respond(res, 200, { nonce: event.nonce, packet: event.packet })
+    if (!wait) return respond(res, 200)
+    // Leave room for revocation, diary exchange and ordinary publications.
+    if (waiting >= 48 || pair.toOwner.watchers.size + pair.toPeer.watchers.size >= maxWaiters) throw 429
+    const release = () => {
+      if (!line.watchers.delete(watcher)) return
+      waiting--
+      clearTimeout(timer)
+      res.off('close', release)
+      res.off('finish', release)
+    }
+    const timer = setTimeout(() => {
+      release()
+      respond(res, 200)
+    }, pollMs).unref()
+    const watcher = { after, res, release }
+    waiting++
+    line.watchers.add(watcher)
+    res.once('close', release)
+    res.once('finish', release)
+  }
+
+  function publish(line, res, nonce, packet) {
+    if (!nonceOk(nonce)) throw 400
+    sealed(packet, 4096)
+    if (!line.events.some(e => e.nonce === nonce)) {
+      if (line.events.length >= 256) throw 429
+      line.events.push({ nonce, packet, until: performance.now() + signalMs })
+      if (line.events.length > 32) line.events.at(-33).packet = undefined
+      arm(line)
+      for (const watcher of line.watchers) {
+        if (watcher.after === nonce) continue
+        watcher.release()
+        respond(watcher.res, 200, { nonce, packet })
+      }
+    }
+    return respond(res, 200, { nonce })
+  }
+
+  function handle(action, row, owner, body, res) {
+    if (!row.peer) throw 409
+    // Each join creates a fresh device credential. A delayed request from a
+    // still-authorised owner must not cross into a replacement pairing.
+    const tag = digest('diary/pair/v2/' + row.id + '/' + row.owner + '/' + row.peer).toString('base64url')
+    if (action === 'pair') return respond(res, 200, { pair: tag })
+    if (!token(body.pair)) throw 400
+    if (body.pair !== tag) throw 409
+    let pair = pairs.get(row.id)
+    if (!pair) {
+      pair = { toOwner: stream(), toPeer: stream() }
+      pairs.set(row.id, pair)
+    }
+    const toOwner = action === 'watch' ? owner : !owner
+    const line = toOwner ? pair.toOwner : pair.toPeer
+    expire(line)
+    if (action === 'signal') return publish(line, res, body.nonce, body.packet)
+    if (typeof body.wait !== 'boolean' || (body.after !== '' && !nonceOk(body.after))) throw 400
+    return watch(pair, line, res, body.after, body.wait)
+  }
+
+  return { handle, drop, close() { for (const id of pairs.keys()) drop(id, true) } }
+}
+
+export function createAccounts({ accountDb, maxWaiters, pollMs, signalMs = 180_000, inviteMs, verifier, token, digest, respond }) {
   // v1-only installations need no SQLite runtime. The in-memory backend is
   // reserved for local integration tests and is never enabled by the CLI.
   if (!accountDb || (accountDb !== ':memory:' && !verifier)) throw Error('A protected account database is required.')
@@ -75,6 +182,7 @@ export function createAccounts({ accountDb, maxWaiters, pollMs, inviteMs, verifi
   sweep()
   const gc = setInterval(() => { try { sweep() } catch { /* Retry without logging request or database contents. */ } }, 60_000).unref()
   const pending = new Map()
+  const signals = createSignals({ maxWaiters, pollMs, signalMs, token, digest, respond })
 
   function send(res, row, role, after) {
     if (!row || (role === 'peer' && !row.peer)) return respond(res, 410)
@@ -130,6 +238,7 @@ export function createAccounts({ accountDb, maxWaiters, pollMs, inviteMs, verifi
       const code = invitation.get(id)
       if (!code || code.expires <= Date.now() || code.owner === body.device) throw 410
       setPeer.run(body.device, code.id)
+      signals.drop(code.id)
       wake(code.id)
       return respond(res, 200, { envelope: code.envelope, id: code.id })
     }
@@ -137,6 +246,8 @@ export function createAccounts({ accountDb, maxWaiters, pollMs, inviteMs, verifi
     if (!row) throw 410
     const owner = matches(row.owner, credential)
     if (!owner && !matches(row.peer, credential)) throw 410
+    if (action === 'pair' || action === 'watch' || action === 'signal')
+      return signals.handle(action, row, owner, body, res)
     if (action === 'revoke' || action === 'invite') {
       if (!owner) throw 403
       if (action === 'invite') {
@@ -148,9 +259,12 @@ export function createAccounts({ accountDb, maxWaiters, pollMs, inviteMs, verifi
     }
     if (action === 'revoke' || action === 'leave') {
       if (action === 'leave' && body.owner !== owner) throw 403
-      if (action === 'leave' && owner) remove.run(id)
-      else {
+      if (action === 'leave' && owner) {
+        remove.run(id)
+        signals.drop(id, true)
+      } else {
         setPeer.run(null, id)
+        signals.drop(id)
         // A departing device must not be able to keep the staging quota full.
         // An in-flight owner commit can retry from the unchanged revision.
         discardStaging.run(id)
@@ -216,6 +330,7 @@ export function createAccounts({ accountDb, maxWaiters, pollMs, inviteMs, verifi
     },
     close() {
       clearInterval(gc)
+      signals.close()
       for (const group of pending.values()) for (const w of group) clearTimeout(w.timer)
       pending.clear()
       db.close()

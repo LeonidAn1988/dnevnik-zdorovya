@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(Updater.class);
         registerPlugin(OnlineBackground.class);
         registerPlugin(AccountSyncJobs.class);
+        registerPlugin(LinxBridge.class);
         AccountJobService.visible(this);
         super.onCreate(savedInstanceState);
     }

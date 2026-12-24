@@ -30,7 +30,7 @@ assert.match(store, /NETWORK_TYPE_ANY/)
 assert.match(store, /BACKOFF_POLICY_EXPONENTIAL/)
 assert.match(store, /setPeriodic\(AccountJobPlan.INTERVAL\)/)
 assert.deepEqual(store.match(/extras\.put.+/g), ['extras.putString(EPOCH, epoch);'])
-const runner = java('AccountJobService')
+const runner = java('AccountJobService') + java('PrivateJobPage')
 assert.match(runner, /getAssets\(\).open\("account-sync.html"\)/)
 assert.match(runner, /setMixedContentMode\(WebSettings.MIXED_CONTENT_NEVER_ALLOW\)/)
 assert.match(runner, /setAllowFileAccess\(false\)/)
@@ -204,6 +204,9 @@ public final class AccountJobTest {
     }
 
     private static void network() {
+        assert AccountJobRunner.allowed("POST", "https://relay.example/v2/signal", true);
+        assert !AccountJobRunner.allowed("POST", "https://relay.example/v2/signal");
+        assert !AccountJobRunner.allowed("POST", "https://relay.example/v2/commit", true);
         for (String action : Set.of("read", "get", "put", "commit", "missing", "revoke", "leave")) {
             String url = "https://relay.example:443/a/b/v2/" + action;
             assert AccountJobRunner.allowed("POST", url);

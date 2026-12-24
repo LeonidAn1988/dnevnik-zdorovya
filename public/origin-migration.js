@@ -259,7 +259,46 @@
     });
   }
 
-  function fillEmptyDatabase(db, incoming, stores) {
+  // The installed iOS app creates an install ID and a default "Я" profile
+  // before the onboarding screen. Only this exact generated placeholder may
+  // be replaced. The values match DEFAULT_SETTINGS and firstPerson() in the
+  // 0.62 web app. Changed or newer defaults are intentionally refused until
+  // the fresh-bootstrap test confirms them.
+  function freshDefaults(install) {
+    const person = 'p' + install;
+    return {
+      pairingKey: 'deadbeaf12341234deadbeaf12341234',
+      userNames: { 1: 'Пользователь 1', 2: 'Пользователь 2' },
+      activeUser: 1, people: [{ id: person, name: 'Я', deviceUser: 1 }], activePerson: person,
+      targetSys: 135, targetDia: 85, glucoseFastingMax: 7, glucosePostMealMax: 10, glucoseLow: 3.9,
+      trackGlucose: false, theme: 'auto', textScale: 'normal', density: 'normal', interfaceStyle: 'rhythm',
+      sections: { overview: true, bp: true, glucose: true, intake: true, cabinet: true }, startTab: 'overview',
+      supplyWarningDays: 7, expiryWarningDays: 7, remindersOn: false, reminderSound: 'kolokolchik',
+      measureRemindOn: false, remindersRepeat: true,
+      intakeTimes: { morning: '08:00', day: '13:00', evening: '19:00', night: '22:00' },
+      onboarded: false, nudgesUntil: { backup: 0, cabinet: 0 }, backupEncrypt: false,
+      backupLastAt: null, backupLastCount: 0
+    };
+  }
+  function sameTree(a, b) {
+    if (Object.is(a, b)) return true;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' ||
+      Array.isArray(a) !== Array.isArray(b) || (!Array.isArray(a) && (!plain(a) || !plain(b)))) return false;
+    const fields = Object.keys(a);
+    return fields.length === Object.keys(b).length && fields.every(key => Object.hasOwn(b, key) && sameTree(a[key], b[key]));
+  }
+  function freshPlaceholder(current, local) {
+    if (!current || current.version !== 9 || current.stores.some(store => store.name !== 'meta' && store.rows.length)) return false;
+    const meta = current.stores.find(store => store.name === 'meta');
+    if (!meta || meta.rows.length !== 2) return false;
+    const records = Object.fromEntries(meta.rows.map(([key, value]) => [unpack(key), unpack(value)]));
+    const install = records.install;
+    return same(Object.keys(records).sort(), ['install','settings']) && typeof install === 'string' && /^i[a-z0-9]+$/.test(install) &&
+      sameTree(records.settings, freshDefaults(install)) && keys.every(name => local[name] === null ||
+        (name === 'interfaceStyle' && local[name] === 'rhythm'));
+  }
+
+  function fillUnusedDatabase(db, incoming, stores, expected, expectedLocal) {
     return new Promise((resolve, reject) => {
       if (db.version !== incoming.version || !same(Array.from(db.objectStoreNames), stores.map(store => store.name))) {
         db.close(); return reject(new Error('Новая база изменилась во время проверки. Повторите перенос.'));
@@ -267,20 +306,33 @@
       const tx = db.transaction(stores.map(store => store.name), 'readwrite');
       let failure;
       const abort = message => { failure = message; tx.abort(); };
+      const requests = [];
       for (const { rows, ...schema } of stores) {
         if (!same(descriptor(tx.objectStore(schema.name)), schema)) {
           tx.onabort = () => { db.close(); reject(new Error('Схема новой базы изменилась. Восстановление остановлено.')); };
-          tx.abort();
-          return;
+          tx.abort(); return;
         }
+        const store = tx.objectStore(schema.name);
+        const baseline = expected.stores.find(item => item.name === schema.name).rows;
+        // Recheck every key and value in this same exclusive transaction.
+        // A newly created medical record or changed setting aborts everything.
+        requests.push({ request: store.getAllKeys(), expected: baseline.map(([key]) => unpack(key)) });
+        requests.push({ request: store.getAll(), expected: baseline.map(([,value]) => unpack(value)) });
       }
-      const requests = stores.map(store => tx.objectStore(store.name).count());
       let pending = requests.length;
-      for (const request of requests) request.onsuccess = () => {
-        if (request.result !== 0) return abort(new Error('На новом адресе появились записи. Операция остановлена.'));
+      for (const { request, expected: rows } of requests) request.onsuccess = () => {
+        if (!sameTree(request.result, rows)) return abort(new Error('На новом адресе появились записи или изменились настройки. Операция остановлена.'));
         if (--pending === 0) {
-          try { writeRows(tx, stores); }
-          catch (error) { abort(error); }
+          try {
+            if (!same(localValues(), expectedLocal)) return abort(new Error('Настройки изменились во время проверки. Операция остановлена.'));
+            // Exactly the two generated placeholder rows are removed; all
+            // medical stores have just been proved empty within this tx.
+            if (expected.stores.find(store => store.name === 'meta').rows.length === 2) {
+              tx.objectStore('meta').delete('install');
+              tx.objectStore('meta').delete('settings');
+            }
+            writeRows(tx, stores);
+          } catch (error) { abort(error); }
         }
       };
       tx.oncomplete = () => { db.close(); resolve(); };
@@ -290,25 +342,49 @@
 
   const schemaOf = db => ({ version: db.version, stores: db.stores.map(({ rows, ...schema }) => schema) });
 
+  const resumeKey = 'diary.origin-transfer.resume.v1';
+  async function digestDatabase(db) {
+    return base64(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(canonical(db)))));
+  }
+  function resumeAllowed(marker) {
+    try { return sessionStorage.getItem(resumeKey) === marker; }
+    catch { return false; }
+  }
+  function rememberResume(marker) {
+    try { sessionStorage.setItem(resumeKey, marker); }
+    catch { /* The full medical database is never discarded for this marker. */ }
+  }
+  function forgetResume() {
+    try { sessionStorage.removeItem(resumeKey); } catch { /* Optional retry marker. */ }
+  }
+
   async function restore(payload) {
     const stores = validate(payload);
     const before = localValues();
+    const db = await existingDatabase();
+    const current = db ? await readDatabase(db) : null;
+    const placeholder = freshPlaceholder(current, before);
+    const exact = current && same(current, payload.database);
+    const marker = await digestDatabase(payload.database);
+    // The marker enables a retry only after this helper itself accepted a
+    // generated placeholder and the medical DB now exactly matches the archive.
+    const canReplaceStyle = placeholder || (exact && resumeAllowed(marker));
     for (const name of keys) {
       const present = before[name], incoming = payload.local[name];
-      if (present !== null && present !== incoming) fail('На новом адресе уже есть отличающиеся настройки. Сначала сохраните отдельную копию этого дневника.');
-    }
-    const db = await existingDatabase();
-    if (!db) await createDatabase(payload.database, stores);
-    else {
-      const current = await readDatabase(db);
-      if (!same(current, payload.database)) {
-        if (!same(schemaOf(current), schemaOf(payload.database)) || current.stores.some(store => store.rows.length)) {
-          fail('На новом адресе уже есть другая база. Восстановление остановлено; исходные данные сохранены.');
-        }
-        const reopened = await existingDatabase();
-        if (!reopened) fail('Новая база изменилась во время проверки. Повторите перенос.');
-        await fillEmptyDatabase(reopened, payload.database, stores);
+      if (present !== null && present !== incoming && !(canReplaceStyle && name === 'interfaceStyle' && present === 'rhythm')) {
+        fail('На новом адресе уже есть отличающиеся настройки. Сначала сохраните отдельную копию этого дневника.');
       }
+    }
+    if (!current) await createDatabase(payload.database, stores);
+    else if (!exact) {
+      if (!same(schemaOf(current), schemaOf(payload.database)) || (!placeholder && current.stores.some(store => store.rows.length))) {
+        fail('На новом адресе уже есть другая база. Восстановление остановлено; исходные данные сохранены.');
+      }
+      if (placeholder) rememberResume(marker);
+      const reopened = await existingDatabase();
+      if (!reopened) fail('Новая база изменилась во время проверки. Повторите перенос.');
+      try { await fillUnusedDatabase(reopened, payload.database, stores, current, before); }
+      catch (error) { if (placeholder) forgetResume(); throw error; }
     }
     const restored = await existingDatabase();
     if (!restored || !same(await readDatabase(restored), payload.database)) fail('Записи не удалось сверить полностью. Сохраните исходный файл и повторите перенос.');
@@ -317,17 +393,22 @@
       for (const name of keys) {
         const incoming = payload.local[name];
         const present = localStorage.getItem(name);
-        if (present !== null && present !== incoming) fail('Настройки изменились во время восстановления.');
-        if (incoming !== null && present === null) {
-          localStorage.setItem(name, incoming);
-          written.push(name);
-        }
+        if (present === incoming) continue;
+        if (present !== null && !(canReplaceStyle && name === 'interfaceStyle' && present === 'rhythm')) fail('Настройки изменились во время восстановления.');
+        if (incoming === null) localStorage.removeItem(name);
+        else localStorage.setItem(name, incoming);
+        written.push({ name, previous: present });
       }
       if (!same(localValues(), payload.local)) fail('Не удалось проверить локальные настройки.');
     } catch (error) {
-      for (const name of written) if (localStorage.getItem(name) === payload.local[name]) localStorage.removeItem(name);
+      for (const { name, previous } of written) {
+        if (localStorage.getItem(name) !== payload.local[name]) continue;
+        if (previous === null) localStorage.removeItem(name);
+        else localStorage.setItem(name, previous);
+      }
       fail('Записи базы восстановлены, настройки ещё нет. Сохраните исходный файл, закройте другие окна и повторите импорт для этой же базы.');
     }
+    forgetResume();
     return payload.database;
   }
 

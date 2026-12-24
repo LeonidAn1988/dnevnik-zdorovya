@@ -1,7 +1,9 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { go } from '../tools/visual.mjs';
 import { resolve, extname } from 'node:path';
 const root = resolve('dist');
 async function serve(prefix = '/') {
@@ -15,7 +17,9 @@ async function serve(prefix = '/') {
  await new Promise((ok,fail)=>{server.on('error',fail);server.listen(0,'127.0.0.1',ok);});
  return {server,url:'http://127.0.0.1:'+server.address().port+prefix};
 }
-const hosts=await Promise.all([serve('/dnevnik-zdorovya/'),serve(),serve(),serve()]);
+const hosts=await Promise.all([serve('/dnevnik-zdorovya/'),serve(),serve(),serve(),serve(),serve(),serve(),serve()]);
+const evidencePath=process.argv[2] ? resolve(process.argv[2]) : null;
+const testDirectory=await mkdtemp(resolve(tmpdir(),'diary-transfer-test-'));
 const browser=await chromium.launch();
 const context=await browser.newContext({hasTouch:true,viewport:{width:360,height:800},acceptDownloads:true});
 const errors=[], network=[];
@@ -60,10 +64,10 @@ async function snapshot(page){return page.evaluate(async()=>{
 });}
 const helper='origin-migration.html';const password='synthetic-copy-password-strong';
 const src=await context.newPage();await src.goto(hosts[0].url+helper);await seed(src);const before=await snapshot(src);
-await src.screenshot({path:'../health-transfer-mobile.png',fullPage:true});
+
 await src.fill('#export-password',password);await src.fill('#export-repeat',password);
 const downloadPromise=src.waitForEvent('download');await src.click('#export-button');const download=await downloadPromise;
-const file=resolve('../health-test-transfer-encrypted.json');await download.saveAs(file);assert.match(await src.locator('#export-result').textContent(),/Файл сформирован и проверен/);
+const file=resolve(testDirectory,'encrypted.json');await download.saveAs(file);assert.match(await src.locator('#export-result').textContent(),/Файл сформирован и проверен/);
 const archive=await readFile(file,'utf8');assert.equal(JSON.parse(archive).format,'omron-origin-transfer/v1');
 for(const sentinel of ['SECRET-ACCOUNT-TOKEN-QA','SECRET-DISK-TOKEN-QA','source-pressure','synthetic-person','SECRET-BACKUP-PASSWORD-QA','never-transfer'])assert.ok(!archive.includes(sentinel),'unencrypted fixture');
 assert.deepEqual(await snapshot(src),before,'source data preserved');
@@ -76,14 +80,48 @@ assert.deepEqual(await snapshot(target),before,'all DB stores, Blob bytes, local
 assert.equal(await target.evaluate(()=>localStorage.getItem('unrelated-project-key')),null);
 assert.match(await importFile(target),/Все записи и настройки сверены/);
 assert.deepEqual(await snapshot(target),before,'idempotent second restore');
-await target.setViewportSize({width:1280,height:850});await target.screenshot({path:'../health-transfer-desktop.png',fullPage:true});
+
 const populated=await context.newPage();await populated.goto(hosts[2].url+helper);await seed(populated,true);const targetBefore=await snapshot(populated);
 assert.match(await importFile(populated),/отличающиеся настройки/);assert.deepEqual(await snapshot(populated),targetBefore);
 await populated.evaluate(()=>localStorage.setItem('theme','dark'));const populatedBefore=await snapshot(populated);
 assert.match(await importFile(populated),/На новом адресе уже есть другая база/);assert.deepEqual(await snapshot(populated),populatedBefore);
 const empty=await context.newPage();await empty.goto(hosts[3].url+helper);await seed(empty);await empty.evaluate(async()=>{const db=await new Promise((ok,fail)=>{const r=indexedDB.open('omron-bp');r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});await new Promise((ok,fail)=>{const tx=db.transaction(Array.from(db.objectStoreNames),'readwrite');for(const n of db.objectStoreNames)tx.objectStore(n).clear();tx.oncomplete=ok;tx.onabort=()=>fail(tx.error);});db.close();localStorage.clear();});
 assert.match(await importFile(empty),/Все записи и настройки сверены/);assert.deepEqual(await snapshot(empty),before);
+async function openFreshHelper(host) {
+ const page=await context.newPage();await page.goto(host.url,{waitUntil:'load'});
+ const link=page.getByRole('link',{name:'Перенести прежний дневник',exact:true});await link.waitFor();
+ assert.equal(await link.getAttribute('href'),'./origin-migration.html');assert.equal(await link.getAttribute('target'),null);
+ const before=await snapshot(page);assert.equal(before.stores.find(s=>s.name==='meta').keys.length,2,'app init should create just install and settings');
+ assert.equal(before.stores.find(s=>s.name==='meta').values[1].onboarded,false);
+ assert.equal(before.local.interfaceStyle,'rhythm');
+ assert.ok(before.stores.filter(s=>s.name!=='meta').every(s=>!s.keys.length));
+ await link.click();await page.waitForURL(host.url+helper);return page;
+}
+const started=await openFreshHelper(hosts[4]);
+assert.match(await importFile(started),/Все записи и настройки сверены/);
+assert.deepEqual(await snapshot(started),before,'fresh first-launch placeholder replaced by exact source');
+const customized=await openFreshHelper(hosts[5]);
+await customized.evaluate(async()=>{
+ const db=await new Promise((ok,fail)=>{const r=indexedDB.open('omron-bp');r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});
+ await new Promise((ok,fail)=>{const tx=db.transaction('meta','readwrite');const store=tx.objectStore('meta');const r=store.get('settings');r.onsuccess=()=>store.put({...r.result,targetSys:136},'settings');tx.oncomplete=ok;tx.onabort=()=>fail(tx.error);});db.close();
+ localStorage.setItem('interfaceStyle','clear');
+});
+const customizedBefore=await snapshot(customized);
+assert.match(await importFile(customized),/другая база/);assert.deepEqual(await snapshot(customized),customizedBefore,'customized settings retained');
+const medical=await openFreshHelper(hosts[6]);
+await medical.evaluate(async()=>{
+ const db=await new Promise((ok,fail)=>{const r=indexedDB.open('omron-bp');r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});
+ await new Promise((ok,fail)=>{const tx=db.transaction('readings','readwrite');tx.objectStore('readings').put({id:'target-independent-reading',kind:'bp',ts:Date.now(),sys:125,dia:78,bpm:66});tx.oncomplete=ok;tx.onabort=()=>fail(tx.error);});db.close();
+ localStorage.setItem('interfaceStyle','clear');
+});
+const medicalBefore=await snapshot(medical);
+assert.match(await importFile(medical),/другая база/);assert.deepEqual(await snapshot(medical),medicalBefore,'independent medical data retained');
+const settingsPage=await context.newPage();await settingsPage.goto(hosts[7].url,{waitUntil:'load'});
+await settingsPage.getByRole('button',{name:'Пропустить',exact:true}).click();await settingsPage.locator('nav.tabs').waitFor();
+await go(settingsPage,{tool:'Настройки',open:'Копии и восстановление'});
+const backupLink=settingsPage.getByRole('link',{name:'Полный перенос дневника на другой адрес',exact:true});
+await backupLink.waitFor();assert.equal(await backupLink.getAttribute('href'),'./origin-migration.html');assert.equal(await backupLink.getAttribute('target'),null);
 assert.deepEqual(errors,[]);assert.deepEqual(network,[]);
-await writeFile('../health-origin-checks.json',JSON.stringify({result:'passed',stores:before.stores.length,records:before.stores.reduce((n,s)=>n+s.keys.length,0),encrypted:true,wrongPasswordNoWrite:true,allRecordsAndSettingsExact:true,sourceUnchanged:true,existingTargetUnchanged:true,secondImportIdempotent:true,emptyExistingTarget:true,blockedExternalRequests:network.length,pageErrors:errors.length},null,2));
+if(evidencePath) await writeFile(evidencePath,JSON.stringify({freshDefaultTarget:true,customizedTargetRetained:true,medicalTargetRetained:true,onboardingLinkInScope:true,backupLinkInScope:true,result:'passed',stores:before.stores.length,records:before.stores.reduce((n,s)=>n+s.keys.length,0),encrypted:true,wrongPasswordNoWrite:true,allRecordsAndSettingsExact:true,sourceUnchanged:true,existingTargetUnchanged:true,secondImportIdempotent:true,emptyExistingTarget:true,blockedExternalRequests:network.length,pageErrors:errors.length},null,2));
 console.log('Full origin transfer passed: all nine stores, local settings, Blob bytes, account state; conflicting target and wrong password unchanged.');
-await context.close();await browser.close();for(const host of hosts)host.server.close();
+await context.close();await browser.close();for(const host of hosts)host.server.close();await rm(testDirectory,{recursive:true,force:true});

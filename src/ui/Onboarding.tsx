@@ -21,6 +21,7 @@ import { DisplayPresets } from './DisplayPresets'
 import { AppearanceChooser } from './AppearanceChooser'
 import { isConceptStyle } from '../logic/appearance'
 import { applyDisplay } from './theme'
+import { platform } from '../platform/ports'
 
 const ЧТО_ВЕСТИ = [
   { key: 'bp', title: 'Давление', hint: 'записи с тонометра и вручную, графики, отчёт врачу' },
@@ -182,6 +183,12 @@ export function Onboarding({
             Пропустить
           </button>
         </div>
+
+        {шаг === 1 && platform().kind === 'web' && (
+          <div className="row" style={{ marginTop: 'var(--space-3)' }}>
+            <a className="btn" href="./origin-migration.html">Перенести прежний дневник</a>
+          </div>
+        )}
 
         {/* Назначение — на первом же экране, одной строкой. Человек должен
             узнать, с чем имеет дело, до того как начнёт вносить давление, а не

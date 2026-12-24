@@ -136,6 +136,9 @@ export function DataSafety({
           >
             Сохранить в файл
           </button>
+          {!isNative() && (
+            <a className="btn" href="./origin-migration.html">Полный перенос дневника на другой адрес</a>
+          )}
           {supported && !target && !status.autoPaused && (
             <button className="btn" onClick={() => void status.chooseTarget()} disabled={busy}>
               Выбрать файл для автокопий

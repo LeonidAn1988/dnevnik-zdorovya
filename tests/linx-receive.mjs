@@ -8,6 +8,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export * from './src/account/linxReceiver'
+      export * from './src/account/linxInbox'
       export { linxEvent, LIVE_MS } from './src/account/linx'
     `,
     resolveDir: process.cwd(),
@@ -27,10 +28,14 @@ const { outputFiles } = await build({
         b.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           contents: `
         export const liveAccount = (...args) => ports.liveAccount(...args)
-        export const watchEvent = (...args) => ports.watchEvent(...args)
+        export const watchRecent = async (...args) => {
+          const value = await ports.watchEvent(...args)
+          return Array.isArray(value) ? value : value ? [value] : []
+        }
+        export const activePair=()=>{throw Error('unexpected lookup')}
         export class AccountError extends Error { constructor(code) { super(code); this.code = code } }
         ports.error = code => new AccountError(code)
-        export const sendEvent=()=>{ throw Error('unexpected write') }, validAccountLink=()=>true
+        export const sendEvent=(...args)=>ports.sendEvent(...args), validAccountLink=()=>true
       `,
         }))
       },
@@ -273,7 +278,7 @@ for (const failure of ['unregistered', 'rejected']) {
     f.sw.showNotification = async () => {
       throw Error('blocked')
     }
-  f.ports.watchEvent = (_, __, cursor) => cursor ? new Promise(() => {}) : packet(alert)
+  f.ports.watchEvent = (_, __, cursor) => (cursor ? new Promise(() => {}) : packet(alert))
   const stop = f.start()
   await flush()
   assert.deepEqual(
@@ -312,6 +317,84 @@ for (const code of ['network', 'invalid', 'revoked', 'conflict']) {
     )
     assert.equal(f.notices.length, 1)
   }
+  stop()
+}
+// Replay must not associate a glucose value with a warning from another
+// notification. Do not lose the warning if a number reached the relay first.
+{
+  const f = fixture()
+  const reading = { ...point, nonce: 'R'.repeat(22) }
+  const older = { ...alert, postedAt: now - 1200, nonce: 'L'.repeat(22) }
+  const high = { ...alert, alert: 'high', nonce: 'H'.repeat(22) }
+  const signal = { ...alert, alert: 'signal', nonce: 'S'.repeat(22) }
+  const rows = [
+    packet(reading),
+    packet(older),
+    { nonce: 'Z'.repeat(22), event: null },
+    packet(high),
+    packet(signal),
+  ]
+  f.ports.watchEvent = (_, __, after) => (after ? new Promise(() => {}) : rows)
+  let stop = f.start()
+  await flush()
+  assert.equal(f.notices.length, 1)
+  let items = []
+  for (const item of f.updates) if (item.event) items = f.api.currentMessages(items, now, item.event)
+  assert.equal(items.length, 4)
+  assert.equal(items.at(-1).value, 3.2)
+  assert.equal(items.filter((item) => item.alert !== 'none' && item.value === undefined).length, 3)
+  assert.equal(f.api.currentMessages(items, now + 179000).length, 3)
+  assert.equal(f.api.currentMessages(items, now + 180000).length, 0)
+  assert(f.updates.some((item) => item.status === 'invalid'))
+  f.api.remember(f.api.HIDDEN_KEY, pref.pair, high)
+  assert(f.api.hidden(pref.pair, high.nonce))
+  assert(!f.api.hidden(pref.pair, signal.nonce))
+  assert(!f.api.hidden('U'.repeat(43), high.nonce))
+  assert.doesNotMatch(f.storage.getItem(f.api.HIDDEN_KEY), /high|low|signal|synthetic-person|3[.,]2/)
+  stop()
+  stop = f.start()
+  await flush()
+  assert.equal(f.notices.length, 1, 'no repeat OS alert after dismissing one item and reloading')
+  stop()
+}
+{
+  const f = fixture()
+  const newer = { ...point, nonce: 'R'.repeat(22) }
+  const lower = { ...alert, postedAt: now - 10 }
+  const older = { ...point, postedAt: now - 20, nonce: 'B'.repeat(22) }
+  const rows = [packet(newer), packet(lower), packet(older)]
+  f.ports.watchEvent = () => rows.shift() ?? new Promise(() => {})
+  const stop = f.start()
+  await flush()
+  assert.deepEqual(
+    f.updates.map((u) => u.event?.alert),
+    ['none', 'low']
+  )
+  assert.equal(f.notices.length, 1)
+  stop()
+}
+{
+  const f = fixture()
+  const challenge = { nonce: 'X'.repeat(22), at: now, kind: 'linx-check', person: pref.person }
+  const replies = []
+  f.ports.sendEvent = async (...args) => replies.push(args)
+  const rows = [
+    challenge,
+    { ...challenge, person: 'another', nonce: 'Y'.repeat(22) },
+    { ...challenge, at: now - 20000, nonce: 'Q'.repeat(22) },
+    { ...challenge, nonce: 'P'.repeat(22), kind: 'linx-receipt' },
+  ].map(packet)
+  f.ports.watchEvent = (_, __, after) => (after ? new Promise(() => {}) : rows)
+  const stop = f.start()
+  await flush()
+  assert.deepEqual(
+    f.updates.map((u) => u.status),
+    ['check']
+  )
+  assert.equal(replies.length, 1)
+  assert.equal(replies[0][3].kind, 'linx-receipt')
+  assert.equal(replies[0][3].nonce, challenge.nonce)
+  assert.equal(f.notices.length, 0)
   stop()
 }
 console.log(

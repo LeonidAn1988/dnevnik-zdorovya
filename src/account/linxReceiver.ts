@@ -1,6 +1,8 @@
 import { liveAccount } from '../platform/web/account'
 import { linxEvent, type LinxEvent } from './linx'
-import { AccountError, watchEvent } from './transport'
+import { AccountError, sendEvent, watchRecent } from './transport'
+import { CHECK_MS, deliveryCheck } from './linxCheck'
+import { hidden, recentMarks, remember } from './linxInbox'
 
 export const LIVE_PREF = 'diary.linX.receive.v1'
 export interface Receiver {
@@ -42,7 +44,12 @@ export function matches(pref: Receiver) {
 // A desktop alert contains neither an identity nor a medical value. Claim
 // each event once across windows, including reloads. No system alarm for
 // numbers alone or for backlogged, expired or future posts.
-export async function desktopAlert(pref: Receiver, event: LinxEvent, signal: AbortSignal) {
+export async function desktopAlert(
+  pref: Receiver,
+  event: LinxEvent,
+  signal: AbortSignal,
+  burst: LinxEvent[] = [event]
+) {
   if (event.alert === 'none' || typeof Notification === 'undefined' || Notification.permission !== 'granted')
     return
   const allowed = () => {
@@ -71,8 +78,15 @@ export async function desktopAlert(pref: Receiver, event: LinxEvent, signal: Abo
     if (!allowed()) return
     const key = LIVE_PREF + '.last'
     const last = JSON.parse(localStorage.getItem(key) ?? 'null')
+    // Preserve claims written by a previously open 0.63 tab.
     const group = last?.pair === pref.pair && last.at === event.postedAt ? last.nonces ?? [] : []
-    if ((last?.pair === pref.pair && last.at > event.postedAt) || group.includes(event.nonce)) return
+    if (
+      recentMarks(key, pref.pair, Date.now()).some((mark) => mark.nonce === event.nonce) ||
+      hidden(pref.pair, event.nonce)
+    )
+      return
+    if ((!last?.marks && last?.pair === pref.pair && last.at > event.postedAt) || group.includes(event.nonce))
+      return
     const title = 'Дневник здоровья'
     const options = { body: 'Новое предупреждение с телефона. Проверьте LinX.', tag: 'diary-linx' }
     try {
@@ -97,20 +111,17 @@ export async function desktopAlert(pref: Receiver, event: LinxEvent, signal: Abo
           .catch(() => undefined)
       })
     }
-    localStorage.setItem(
-      key,
-      JSON.stringify({ pair: pref.pair, at: event.postedAt, nonces: [...group, event.nonce] })
-    )
+    remember(key, pref.pair, ...burst)
   }
   if (navigator.locks) await navigator.locks.request('diary-linx-notice', show)
   else await show()
 }
 
-type Result = 'online' | 'offline' | 'ended' | 'invalid' | 'clock' | 'notice'
+type Result = 'online' | 'offline' | 'ended' | 'invalid' | 'clock' | 'notice' | 'check'
 export function receiveLinx(pref: Receiver, update: (result: Result, event?: LinxEvent) => void) {
   const session = new AbortController()
   let cursor = ''
-  let latest = 0
+  const latest = new Map<LinxEvent['alert'], number>()
   const seen = new Set<string>()
   let backoff = 0
   let timer: ReturnType<typeof setTimeout>
@@ -123,30 +134,79 @@ export function receiveLinx(pref: Receiver, update: (result: Result, event?: Lin
       if (!link) throw new AccountError('revoked')
       if (request.signal.aborted) return
       const started = Date.now()
-      const result = await watchEvent(link, pref.pair, cursor, request.signal)
+      const rows = await watchRecent(link, pref.pair, cursor, request.signal)
       if (request.signal.aborted || !matches(pref)) return
       backoff = 0
-      if (result) {
-        const next = result.nonce
-        const event = linxEvent(result.event, Date.now())
-        if (!event || event.nonce !== next) update('clock')
-        else if (
-          event.person === pref.person &&
-          event.postedAt >= latest &&
-          event.postedAt >= pref.since &&
-          !seen.has(next)
-        ) {
+      if (rows.length) {
+        const batch = new Map<LinxEvent['alert'], LinxEvent>()
+        const checks = []
+        let problem: 'invalid' | 'clock' | undefined
+        for (const { nonce, event: raw } of rows) {
+          if (seen.has(nonce)) continue
+          const check = deliveryCheck(raw, nonce)
+          if (check) {
+            const age = Date.now() - check.at
+            if (
+              check.kind === 'linx-check' &&
+              check.person === pref.person &&
+              check.at >= pref.since &&
+              age >= -5000 &&
+              age < CHECK_MS
+            )
+              checks.push(check)
+            continue
+          }
+          const event = linxEvent(raw, Date.now())
+          if (!event || event.nonce !== nonce) {
+            problem = !raw || event ? 'invalid' : 'clock'
+            continue
+          }
+          if (event.person !== pref.person || event.postedAt < pref.since) continue
+          const last = batch.get(event.alert)?.postedAt ?? latest.get(event.alert) ?? 0
+          if (event.postedAt >= last) batch.set(event.alert, event)
+        }
+        // Revalidate before publishing this batch. Never move a cursor past a
+        // suspended access check or advance it in an aborted poll.
+        if (batch.size || checks.length) {
           if (!(await liveAccount(pref.device, pref.person))) throw new AccountError('revoked')
           if (request.signal.aborted || !matches(pref)) return
-          if (event.postedAt > latest) seen.clear()
-          seen.add(next)
-          latest = event.postedAt
-          update('online', event)
-          void desktopAlert(pref, event, session.signal).catch(() => {
-            if (!session.signal.aborted) update('notice')
+        }
+        if (problem) update(problem)
+        for (const check of checks) {
+          if (Date.now() - check.at >= CHECK_MS) continue
+          update('check')
+          // Identical nonce in the opposite direction lets multiple tabs
+          // acknowledge a single challenge without flooding the phone.
+          void sendEvent(
+            link,
+            pref.pair,
+            check.nonce,
+            { ...check, kind: 'linx-receipt' },
+            session.signal
+          ).catch(() => {
+            /* The phone reports an unconfirmed round trip. */
           })
         }
-        cursor = next
+        const warnings: LinxEvent[] = []
+        for (const event of batch.values()) {
+          if (!linxEvent(event, Date.now())) continue
+          latest.set(event.alert, event.postedAt)
+          update('online', event)
+          const age = Date.now() - event.postedAt
+          if (event.alert !== 'none' && age >= 0 && age < 60_000 && !hidden(pref.pair, event.nonce))
+            warnings.push(event)
+        }
+        // One generic OS notice per burst. All distinct signals remain in the UI.
+        const newest = warnings.sort((a, b) => b.postedAt - a.postedAt)[0]
+        if (newest)
+          void desktopAlert(pref, newest, session.signal, warnings).catch(() => {
+            if (!session.signal.aborted) update('notice')
+          })
+        for (const row of rows) {
+          seen.add(row.nonce)
+          if (seen.size > 256) seen.delete(seen.values().next().value!)
+          cursor = row.nonce
+        }
       } else {
         // Bound retries even if an intermediary returns an immediate empty response.
         if (Date.now() - started < 250) backoff = 500

@@ -13,15 +13,15 @@ const entry = `
   const live = {
     name: 'Тестовый профиль', available: true, android: innerWidth < 500,
     busy: false, other: false, granted: false, background: true, installed: true, enabled: false,
-    notices: 'off', now, status: 'Обмен выключен',
+    events: [], notices: 'off', now, status: 'Обмен выключен',
   }
   window.actions = []
-  for (const name of ['permission','refresh','start','stop','toggleNotices','dismiss']) {
+  for (const name of ['permission','refresh','start','stop','toggleNotices','dismiss','checkDelivery']) {
     live[name] = () => window.actions.push(name)
   }
   window.show = (patch, event) => {
     Object.assign(live, patch)
-    if (event) live.event = {postedAt: now - 72000, receivedAt: now - 71000, nonce: 'synthetic', ...event}
+    if (event) live.events = [{postedAt: now - 72000, receivedAt: now - 71000, nonce: 'synthetic', ...event}]
     flushSync(() => root.render(<>
       <LinxBanner live={live}/>
       <section className="card stack account-panel no-print"><LinxSettings live={live}/></section>
@@ -77,7 +77,7 @@ async function checkPersistence(browser) {
           export const activePair = async () => 'A'.repeat(43)
           export class AccountError extends Error {}
           export const sendEvent=()=>{}, validAccountLink=()=>true
-          export const watchEvent=()=>new Promise(()=>{})
+          export const watchRecent=()=>new Promise(()=>{})
         `,
           }))
         },
@@ -154,7 +154,10 @@ try {
     assert.equal(await start.count(), 0)
     await show({ available: true })
     if (phone) {
-      await show({ background: false })
+      await activate(button('Проверить доставку на компьютер'))
+      await show({ testing: true })
+      assert(await button('Ждём ответ компьютера…').isDisabled())
+      await show({ testing: false, background: false })
       assert.match(await panel.innerText(), /включите фоновую/)
       assert.equal(await permission.count(), 0)
       await show({ background: true, installed: false })
@@ -218,6 +221,18 @@ try {
     )
     assert.match(await banner.innerText(), /Замер в 10:02:00/)
     assert.equal(await panel.getByRole('alert').innerText(), 'Сеть недоступна')
+    const postedAt = Date.UTC(2026, 9, 1, 10, 3)
+    await show({
+      events: [
+        { nonce: 'a', alert: 'low', postedAt },
+        { nonce: 'b', alert: 'signal', postedAt: postedAt + 1000 },
+        { nonce: 'c', alert: 'none', postedAt: postedAt + 2000, unit: 'mmol/L', value: 5.8 },
+      ],
+      interrupted: true,
+    })
+    assert.equal(await banner.locator('.linx-row').count(), 3)
+    assert.equal(await banner.locator('[data-linx=low] .linx-banner-value').count(), 0)
+    assert.match(await banner.innerText(), /Нет связи с сервером/)
     for (const style of ['journal', 'rhythm', 'clear', 'orbit']) {
       for (const theme of ['light', 'dark']) {
         const failures = await page.evaluate(
@@ -245,7 +260,7 @@ try {
     await show({ enabled: false })
     assert.equal(await banner.count(), 0)
     assert.deepEqual(await page.evaluate(() => window.actions), [
-      ...(phone ? ['permission'] : []),
+      ...(phone ? ['checkDelivery', 'permission'] : []),
       'refresh',
       'start',
       ...(phone ? [] : ['toggleNotices', 'toggleNotices']),

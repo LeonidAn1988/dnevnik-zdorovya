@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { liveAccount } from '../platform/web/account'
 import { activePair } from './transport'
 import { linxEvent, type LinxEvent } from './linx'
+import { currentMessages, HIDDEN_KEY, hidden, remember } from './linxInbox'
+import { CHECK_MS, testDelivery } from './linxCheck'
 import { LIVE_PREF, matches, preference, receiveLinx, type Receiver } from './linxReceiver'
 import type { Status } from './controller'
 
@@ -54,7 +56,12 @@ export function useLinxLive(account: Status, background: boolean, person: string
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState('')
   const [now, setNow] = useState(Date.now)
-  const [event, setEvent] = useState<LinxEvent>()
+  const [events, setEvents] = useState<LinxEvent[]>([])
+  const [interrupted, setInterrupted] = useState(false)
+  const [checkedAt, setCheckedAt] = useState<number>()
+  const [testResult, setTestResult] = useState('')
+  const [testing, setTesting] = useState(false)
+  const probe = useRef<AbortController | null>(null)
   const [lastAt, setLast] = useState<number>()
   const [refreshKey, trigger] = useState(0)
   const version = useRef(0)
@@ -70,7 +77,8 @@ export function useLinxLive(account: Status, background: boolean, person: string
     setError(undefined)
     setBusy(false)
     setLast(undefined)
-    setEvent(undefined)
+    setTestResult('')
+    setTesting(false)
     setNotice('')
     let seq = 0
     const read = () => {
@@ -94,6 +102,10 @@ export function useLinxLive(account: Status, background: boolean, person: string
     }
     const storage = (e: StorageEvent) => {
       if (e.key === LIVE_PREF || !e.key) read()
+      if (e.key === HIDDEN_KEY) {
+        const pref = preference()
+        if (pref) setEvents((items) => items.filter((item) => !hidden(pref.pair, item.nonce)))
+      }
     }
     window.addEventListener('storage', storage)
     window.addEventListener('focus', read)
@@ -102,6 +114,8 @@ export function useLinxLive(account: Status, background: boolean, person: string
     const poll = android && device && background ? setInterval(read, 10_000) : undefined
     return () => {
       ++version.current
+      probe.current?.abort()
+      probe.current = null
       clearInterval(poll)
       window.removeEventListener('storage', storage)
       window.removeEventListener('focus', read)
@@ -121,23 +135,37 @@ export function useLinxLive(account: Status, background: boolean, person: string
   const pair = receiver?.pair
   const since = receiver?.since
   useEffect(() => {
-    setEvent(undefined)
+    setEvents([])
+    setCheckedAt(undefined)
+    setLast(undefined)
+    setInterrupted(false)
     if (!available || !enabled || !receiver || android) return
     setNotice('Приём включён. Ждём сообщения')
     const off = receiveLinx(receiver, (state, item) => {
-      if (state === 'offline') setNotice('Связь прервалась. Повторяем подключение')
-      else if (state === 'invalid') setNotice('Не удалось проверить сообщение. Повторяем подключение')
+      if (state === 'check') {
+        setCheckedAt(Date.now())
+        setNow(Date.now())
+        setInterrupted(false)
+        setNotice('Приём включён')
+        return
+      }
+      if (state === 'online') setInterrupted(false)
+      if (state === 'offline') {
+        setInterrupted(true)
+        setNotice('Связь прервалась. Повторяем подключение')
+      } else if (state === 'invalid') setNotice('Не удалось проверить сообщение. Повторяем подключение')
       else if (state === 'online') setNotice('Приём включён')
       else if (state === 'clock') setNotice('Сообщение пропущено. Проверьте время на устройствах')
       else if (state === 'notice') setError('Системное уведомление не доставлено. Откройте LinX на телефоне.')
       else {
         setPref(undefined)
-        setEvent(undefined)
+        setEvents([])
         setError('Связь устройств изменилась. Включите приём заново.')
       }
       if (item) {
-        setEvent(item)
-        setLast(item.postedAt)
+        const time = Date.now()
+        setEvents((current) => currentMessages(current, time, item))
+        setLast((previous) => Math.max(previous ?? 0, item.postedAt))
         setNow(Date.now())
       }
     })
@@ -145,24 +173,76 @@ export function useLinxLive(account: Status, background: boolean, person: string
   }, [device, person, available, enabled, pair, since, refreshKey])
 
   useEffect(() => {
-    if (!event) return
+    if (!events.length && !checkedAt) return
     const tick = () => {
       const time = Date.now()
       setNow(time)
-      if (!linxEvent(event, time)) setEvent(undefined)
+      setEvents((current) => {
+        const valid = currentMessages(current, time)
+        return valid.length === current.length ? current : valid
+      })
+      setCheckedAt((at) => (at && time >= at && time - at < CHECK_MS ? at : undefined))
     }
     const id = setInterval(tick, 1000)
     document.addEventListener('visibilitychange', tick)
+    window.addEventListener('pageshow', tick)
     return () => {
       clearInterval(id)
       document.removeEventListener('visibilitychange', tick)
+      window.removeEventListener('pageshow', tick)
     }
-  }, [event])
+  }, [events.length, checkedAt])
+
+  const checkDelivery = async () => {
+    if (!android || !available || other || busy || probe.current) return
+    const controller = new AbortController()
+    probe.current = controller
+    setTesting(true)
+    setTestResult('')
+    const timer = setTimeout(() => controller.abort(), CHECK_MS)
+    try {
+      const ms = await testDelivery(device, person, controller.signal)
+      if (probe.current === controller) {
+        setTestResult(
+          'Браузер подтвердил получение. Туда и обратно — ' +
+            Math.max(1, ms).toLocaleString('ru-RU') +
+            ' мс. Это проверка связи, без участия датчика.'
+        )
+      }
+    } catch {
+      if (probe.current === controller)
+        setTestResult(
+          'Подтверждения нет. Проверьте интернет, откройте дневник на компьютере и включите приём LinX для того же человека.'
+        )
+    } finally {
+      clearTimeout(timer)
+      if (probe.current === controller) {
+        probe.current = null
+        setTesting(false)
+      }
+    }
+  }
+
+  const dismiss = (item: LinxEvent) => {
+    if (!receiver || !matches(receiver)) return
+    setEvents((items) => items.filter((other) => other.nonce !== item.nonce))
+    try {
+      remember(HIDDEN_KEY, receiver.pair, item)
+    } catch {
+      setError('Сообщение скрыто только до перезагрузки страницы.')
+    }
+  }
 
   const command = async (action: 'start' | 'stop' | 'permission' | 'notices') => {
     const key = version.current
     if (busy || !device) return
-    if (action !== 'notices') setBusy(true)
+    if (action !== 'notices') {
+      probe.current?.abort()
+      probe.current = null
+      setTesting(false)
+      setTestResult('')
+      setBusy(true)
+    }
     setError(undefined)
     try {
       if (action === 'permission' && bridge) await bridge.permission()
@@ -239,13 +319,23 @@ export function useLinxLive(account: Status, background: boolean, person: string
       ? sourceText[source?.result ?? 'waiting']
       : notice || 'Приём включён',
     lastAt: enabled ? (android ? source?.lastAt : lastAt) : undefined,
-    event:
-      enabled && available && event?.person === person && linxEvent(event, Date.now()) ? event : undefined,
+    events:
+      enabled && available && receiver
+        ? events.filter(
+            (item) =>
+              item.person === person && linxEvent(item, Date.now()) && !hidden(receiver.pair, item.nonce)
+          )
+        : [],
+    interrupted: enabled && available && interrupted,
+    checkedAt: enabled && available && checkedAt && Date.now() - checkedAt < CHECK_MS ? checkedAt : undefined,
+    checkDelivery: () => void checkDelivery(),
+    testing,
+    testResult,
     start: () => void command('start'),
     stop: () => void command('stop'),
     permission: () => void command('permission'),
     toggleNotices: () => void command('notices'),
-    dismiss: () => setEvent(undefined),
+    dismiss,
     refresh,
   }
 }

@@ -12,6 +12,7 @@ export async function makeLinxFixture() {
       import {useLinxLive} from './src/account/useLinxLive'
       import {LinxBanner,LinxSettings} from './src/ui/LinxLive'
       import {storedAccount} from './src/platform/web/account'
+      import {testDelivery} from './src/account/linxCheck'
       import {activePair} from './src/account/transport'
       import {webStorage as db} from './src/platform/web/storage'
       const person='mock-person'
@@ -25,6 +26,10 @@ export async function makeLinxFixture() {
           const {link}=await storedAccount()
           if(!root)root=createRoot(document.body.appendChild(document.createElement('main')))
           root.render(<Demo device={link.device} person={id}/>)
+        },
+        async probe(timeout=8000){
+          const {link}=await storedAccount()
+          return testDelivery(link.device,person,AbortSignal.timeout(timeout))
         },
         async pair(){return activePair((await storedAccount()).link)},
         async native(method){

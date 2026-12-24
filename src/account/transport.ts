@@ -37,6 +37,9 @@ export const MAX_ACCOUNT_BYTES = 64 * 1024 * 1024
 const minPart = 128 * 1024
 const maxPart = 360 * 1024
 const maxParts = MAX_ACCOUNT_BYTES / minPart
+const signalWindow = 32
+// Each envelope holds at most 4096 bytes encoded as base64url plus JSON.
+const recentReplyBytes = signalWindow * 6 * 1024
 type Bytes = Uint8Array<ArrayBuffer>
 type Verb =
   | 'pair'
@@ -193,7 +196,13 @@ async function post(
       if (res.status === 403 && action === 'create') throw new AccountError('setup')
       throw new AccountError('network')
     }
-    const result = await reply(res, action === 'get' ? 500 * 1024 : 50 * 1024)
+    const limit =
+      action === 'get'
+        ? 500 * 1024
+        : action === 'watch' && args.recent === true
+        ? recentReplyBytes
+        : 50 * 1024
+    const result = await reply(res, limit)
     checkAbort(signal)
     return result
   } catch (error) {
@@ -486,13 +495,9 @@ export async function sendEvent(
   check(ack.nonce === nonce)
 }
 
-export async function watchEvent(link: AccountLink, pair: string, after: string, signal?: AbortSignal) {
-  check(token(pair) && (after === '' || eventNonce(after)))
-  const result = await post(link, 'watch', { pair, after, wait: true }, signal)
-  if (Object.keys(result).length === 0) return null
-  const { packet, nonce } = result
-  check(eventNonce(nonce) && nonce !== after && typeof packet === 'string' && packet.length <= 1500)
-  const plain = await open(await eventCipher(link, pair), 'signal/' + pair + '/' + nonce, packet)
+async function openEvent(cipher: CryptoKey, pair: string, nonce: string, packet: unknown) {
+  check(typeof packet === 'string' && packet.length <= 1500)
+  const plain = await open(cipher, 'signal/' + pair + '/' + nonce, packet)
   check(plain.length === 1024)
   try {
     const event: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain))
@@ -500,4 +505,52 @@ export async function watchEvent(link: AccountLink, pair: string, after: string,
   } catch {
     throw new AccountError('invalid')
   }
+}
+
+export async function watchEvent(link: AccountLink, pair: string, after: string, signal?: AbortSignal) {
+  check(token(pair) && (after === '' || eventNonce(after)))
+  const result = await post(link, 'watch', { pair, after, wait: true }, signal)
+  if (Object.keys(result).length === 0) return null
+  const { nonce, packet } = result
+  check(eventNonce(nonce) && nonce !== after)
+  return openEvent(await eventCipher(link, pair), pair, nonce, packet)
+}
+
+/** Returns the retained window in relay order. A bad payload must never
+ * prevent a later alert from being delivered. The caller advances past a
+ * null event without rendering it. Invalid cursors cannot be acknowledged. */
+export async function watchRecent(
+  link: AccountLink,
+  pair: string,
+  after: string,
+  signal?: AbortSignal
+): Promise<Array<{ nonce: string; event: unknown }>> {
+  check(token(pair) && (after === '' || eventNonce(after)))
+  const result = await post(link, 'watch', { pair, after, wait: true, recent: true }, signal)
+  if (Object.keys(result).length === 0) return []
+  // Older relays ignore recent and return the next single packet.
+  const rows = result.events === undefined ? [result] : result.events
+  check(Array.isArray(rows) && rows.length <= signalWindow)
+  const seen = new Set([after])
+  const envelopes = rows.map((row: unknown) => {
+    check(row && typeof row === 'object' && !Array.isArray(row))
+    const { nonce, packet } = row as Record<string, unknown>
+    check(eventNonce(nonce) && !seen.has(nonce))
+    seen.add(nonce)
+    return { nonce, packet }
+  })
+  const cipher = await eventCipher(link, pair)
+  checkAbort(signal)
+  const events = await Promise.all(
+    envelopes.map(async ({ nonce, packet }) => {
+      try {
+        return await openEvent(cipher, pair, nonce, packet)
+      } catch (error) {
+        if (error instanceof AccountError && error.code === 'invalid') return { nonce, event: null }
+        throw error
+      }
+    })
+  )
+  checkAbort(signal)
+  return events
 }

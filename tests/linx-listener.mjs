@@ -71,14 +71,46 @@ try {
     Context: `package android.content;
       import android.app.NotificationManager;
       import android.content.pm.PackageManager;
+      import android.net.ConnectivityManager;
       public class Context {
         public java.io.File dir;
         public final NotificationManager nm = new NotificationManager();
+        public final ConnectivityManager cm = new ConnectivityManager();
         public final PackageManager pm = new PackageManager();
         public PackageManager getPackageManager(){return pm;}
-        public <T> T getSystemService(Class<T> type){return type.cast(nm);}
+        public <T> T getSystemService(Class<T> type){return type.cast(type == ConnectivityManager.class ? cm : nm);}
         public java.io.File getNoBackupFilesDir(){return dir;}
         public Context getApplicationContext(){return this;}
+      }`,
+    Network: 'package android.net; public final class Network {}',
+    ConnectivityManager: `package android.net;
+      public final class ConnectivityManager {
+        public Network current;
+        public NetworkCallback callback;
+        public boolean failRegister;
+        public static class NetworkCallback {
+          public void onAvailable(Network n){}
+          public void onLost(Network n){}
+        }
+        public Network getActiveNetwork(){return current;}
+        public void registerDefaultNetworkCallback(NetworkCallback value){
+          if(failRegister)throw new IllegalStateException();
+          assert callback==null;
+          callback=value;
+          if(current!=null)callback.onAvailable(current);
+        }
+        public void unregisterNetworkCallback(NetworkCallback value){
+          assert callback==value;
+          callback=null;
+        }
+        public void switchTo(Network n){
+          Network old=current;
+          current=n;
+          if(callback!=null){
+            if(n!=null)callback.onAvailable(n);
+            else callback.onLost(old);
+          }
+        }
       }`,
     ComponentName: `package android.content;
       public final class ComponentName {public ComponentName(Context app,Class<?> name){}}`,
@@ -253,6 +285,15 @@ try {
         assert !q.offer(t+4*ttl+10,t+4*ttl+10,99910,new LinxMessage("high",0,""));
         assert q.offer(t+4*ttl+11,t+4*ttl+11,99911,new LinxMessage("low",0,""));
         assert q.offer(t+4*ttl+12,t+4*ttl+12,99912,new LinxMessage("high",0,""));
+        // A numeric update cannot discard an unacknowledged warning, even
+        // when there are no older numeric updates left to evict.
+        q=new LinxQueue(DEVICE,EPOCH,"p1",PAIR,"version",t-1);
+        for(int i=0;i<8;i++)assert q.offer(t+i,t+i,t+i,new LinxMessage(i%2==0?"low":"high",0,""));
+        q=LinxQueue.decode(q.encode());
+        assert !q.offer(t+8,t+8,t+8,m) : "numeric update evicted an offline warning";
+        assert q.head().postedAt()==t;
+        assert q.complete(q.head().nonce(),true);
+        assert q.offer(t+9,t+9,t+9,m) : "no duplicate fence for a discarded update";
       }
       public static void main(String[] args) throws Exception {
         parse();
@@ -351,6 +392,159 @@ try {
   const cp = [temp, json, android].join(delimiter)
   compile(cp, [...base, ...Object.entries(mocks).map(([name, code]) => file(name,code)), test])
   execFileSync('java', ['-ea','-cp',cp,pkg+'.LinxTest',temp], {stdio:'inherit'})
+
+  // Replace the listener test's start counter with the real dispatcher.
+  // Keep the main message queue and deadlines separate so an immediate
+  // handover cannot be mistaken for a successful timeout-based retry.
+  const dispatch = {
+    Looper: 'package android.os; public final class Looper {public static Looper getMainLooper(){return null;}}',
+    Handler: `package android.os;
+      public final class Handler {
+        private static final java.util.ArrayDeque<Runnable> main=new java.util.ArrayDeque<>();
+        private static final java.util.Map<Handler,Runnable> delayed=new java.util.HashMap<>();
+        public Handler(Looper looper){}
+        public void post(Runnable fn){main.add(fn);}
+        public void postDelayed(Runnable fn,long ms){delayed.put(this,fn);}
+        public void removeCallbacksAndMessages(Object key){delayed.remove(this);}
+        public static void drain(){
+          int remaining=100;
+          while(!main.isEmpty()){
+            if(--remaining==0)throw new AssertionError("unbounded retry");
+            main.remove().run();
+          }
+        }
+        public static void advance(){
+          assert delayed.size()==1;
+          delayed.remove(delayed.keySet().iterator().next()).run();
+          drain();
+        }
+        public static boolean idle(){return main.isEmpty() && delayed.isEmpty();}
+      }`,
+    RenderProcessGoneDetail: 'package android.webkit; public final class RenderProcessGoneDetail {}',
+    WebResourceError: 'package android.webkit; public final class WebResourceError {}',
+    WebResourceRequest: 'package android.webkit; public interface WebResourceRequest {boolean isForMainFrame();}',
+    WebView: `package android.webkit;
+      public final class WebView {
+        public boolean destroyed;
+        public String event;
+        public java.util.function.Consumer<String> reply;
+        public void loadUrl(String url){}
+        public void destroy(){assert !destroyed;destroyed=true;}
+        public void evaluateJavascript(String script,java.util.function.Consumer<String> callback){
+          assert !destroyed;
+          if(script.equals("window.linxResult"))reply=callback;
+          else{event=script;callback.accept(null);}
+        }
+      }`,
+    PrivateJobPage: `package ${pkg};
+      import android.webkit.*;
+      abstract class PrivateJobPage {
+        static WebView web;
+        static PrivateJobPage page;
+        static int starts;
+        final WebView createView(){starts++;page=this;return web=new WebView();}
+        abstract android.content.Context context();
+        abstract boolean current();
+        abstract boolean allow(String method,String url);
+        public abstract void onPageFinished(WebView page,String url);
+        public abstract void onReceivedError(WebView page,WebResourceRequest request,WebResourceError error);
+        public abstract boolean onRenderProcessGone(WebView page,RenderProcessGoneDetail detail);
+      }`,
+    AccountJobRunner: `package ${pkg};
+      final class AccountJobRunner {
+        static final String PAGE="https://localhost/account-sync.html";
+        static boolean allowed(String method,String url,boolean live){return live;}
+      }`,
+    LinxDispatchTest: `package ${pkg};
+      import android.net.Network;
+      import android.os.Handler;
+      import android.webkit.WebView;
+      import android.service.notification.StatusBarNotification;
+      import static ${pkg}.LinxTest.*;
+      import static ${pkg}.PrivateJobPage.*;
+      public final class LinxDispatchTest {
+        static void loaded(){
+          assert !web.destroyed;
+          page.onPageFinished(web,AccountJobRunner.PAGE);
+          Handler.drain();
+          assert web.event.contains(pending().getString("nonce"));
+        }
+        static void sent(WebView view){
+          view.reply.accept(org.json.JSONObject.quote("sent"));
+          Handler.drain();
+        }
+        static void idle(){
+          assert pending()==null && l.cm.callback==null && Handler.idle();
+        }
+        public static void main(String[] args) throws Exception {
+          l.dir=new java.io.File(args[0]);
+          AccountJobStore.state=new AccountJobPlan.State(DEVICE,EPOCH,0,null);
+          l.onListenerConnected();
+          enable();
+          Network wifi=new Network(), mobile=new Network();
+          l.cm.switchTo(wifi);
+          var n=new StatusBarNotification();
+          post(n);
+          Handler.drain();
+          assert starts==1;
+          loaded();
+          WebView initial=web;
+          n.content.extras.body="Low Glucose Alert";
+          post(n);
+          Handler.drain();
+          assert starts==1;
+          l.cm.switchTo(mobile);
+          Handler.drain();
+          assert initial.destroyed && starts==2 : "handover stalled until timeout";
+          loaded();
+          assert initial.event.equals(web.event) : "handover must reuse the nonce";
+          sent(initial);
+          assert starts==2 && !web.destroyed && pending().getString("alert").equals("none");
+          sent(web);
+          assert starts==3 && pending().getString("alert").equals("low");
+          loaded();sent(web);idle();
+
+          l.cm.switchTo(null);
+          n.content.extras.body="Signal Lost";
+          post(n);Handler.drain();
+          assert starts==3 && l.cm.callback!=null;
+          l.cm.switchTo(wifi);Handler.drain();
+          assert starts==4;
+          loaded();
+          l.cm.switchTo(null);Handler.drain();
+          assert web.destroyed && pending()!=null;
+          l.cm.switchTo(wifi);Handler.drain();
+          assert starts==5;
+          loaded();sent(web);idle();
+
+          l.cm.switchTo(null);
+          l.cm.failRegister=true;
+          n.content.extras.body="High Glucose Alert";
+          post(n);Handler.drain();
+          assert starts==5 && pending()!=null;
+          l.cm.switchTo(wifi);Handler.advance();
+          assert starts==6;
+          loaded();sent(web);idle();
+
+          l.cm.failRegister=false;
+          l.cm.switchTo(null);
+          n.content.extras.body="Low Glucose Alert";
+          post(n);Handler.drain();
+          assert pending()!=null && l.cm.callback!=null;
+          var callback=l.cm.callback;
+          l.nm.access=false;
+          l.cm.switchTo(mobile);Handler.drain();
+          assert !enabled() && starts==6;
+          l.nm.access=true;
+          callback.onAvailable(wifi);Handler.drain();
+          assert !enabled() && starts==6;
+          idle();
+          System.out.println("PASS LinX dispatcher: handover, late ACK, ordered warning, offline retry, fallback and revocation");
+        }
+      }`,
+  }
+  compile(cp, [source('LinxDispatch'), ...Object.entries(dispatch).map(([name, code]) => file(name,code))])
+  execFileSync('java', ['-ea','-cp',cp,pkg+'.LinxDispatchTest',temp], {stdio:'inherit'})
 } finally {
   rmSync(temp,{recursive:true,force:true})
 }

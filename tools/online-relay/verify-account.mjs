@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { normalizeOnlineEndpoint } from '../../src/online/transport.ts'
 import {
-  activePair, sendEvent, watchEvent, createAccount, inviteDevice, joinAccount, readAccount, writeAccount, revokePeer, leaveAccount,
+  activePair, sendEvent, watchEvent, watchRecent, createAccount, inviteDevice, joinAccount, readAccount, writeAccount, revokePeer, leaveAccount,
 } from '../../src/account/transport.ts'
 
 const phone = 'https://localhost'
@@ -32,6 +32,7 @@ async function verifySignals(owner, peer) {
   const pair = await activePair(owner)
   check(await activePair(peer) === pair, 'Unexpected pairing.')
   const samples = []
+  const delivered = []
   let cursor = ''
   for (let i = 0; i < 20; i++) {
     const controller = new AbortController()
@@ -48,11 +49,18 @@ async function verifySignals(owner, peer) {
       check(result?.nonce === nonce && JSON.stringify(result.event) === JSON.stringify(event) && end >= start,
         'Live signal did not arrive in order.')
       samples.push(Math.round(end - start))
+      delivered.push(nonce)
       cursor = nonce
     } finally { controller.abort() }
   }
+  // A new receiver has no cursor. All unexpired test events must be
+  // recoverable together, including the alert before the last reading.
+  const recovered = await watchRecent(peer, pair, '', AbortSignal.timeout(8000))
+  check(recovered.length === samples.length && recovered.every(({event, nonce}, i) =>
+      nonce === delivered[i] && event?.nonce === nonce && event?.alert === (i % 2 ? 'signal' : 'none')),
+    'Fresh receiver did not recover the complete signal window.')
   samples.sort((a, b) => a - b)
-  return { count: samples.length, p50: (samples[9] + samples[10]) / 2, p95: samples[18], max: samples[19] }
+  return { count: samples.length, recovered: recovered.length, p50: (samples[9] + samples[10]) / 2, p95: samples[18], max: samples[19] }
 }
 
 async function verify() {

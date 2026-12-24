@@ -62,21 +62,43 @@ final class LinxDispatch {
         network = null;
     }
 
+    // Keep a single callback only while this queue is draining. A handover
+    // may replace the default network without any interval of no connection.
+    private void watch(ConnectivityManager cm, Network initial) {
+        if (network != null) return;
+        network = new ConnectivityManager.NetworkCallback() {
+            private Network last = initial;
+
+            @Override public void onAvailable(Network n) {
+                MAIN.post(() -> {
+                    if (active != LinxDispatch.this || network != this || cancelled || n.equals(last)) return;
+                    last = n;
+                    failures = 0;
+                    if (attempt == null || attempt.closed) { pump(); return; }
+                    // A preparing attempt will read the current network itself.
+                    // Retry a stranded request with the same nonce. Only the
+                    // replacement WebView can complete it and advance the queue.
+                    if (attempt.web != null && !n.equals(attempt.path)) {
+                        rerun = true;
+                        attempt.finish("retry");
+                    }
+                });
+            }
+
+            @Override public void onLost(Network n) {
+                MAIN.post(() -> {
+                    if (active != LinxDispatch.this || network != this || cancelled) return;
+                    if (n.equals(last)) last = null;
+                    if (attempt != null && n.equals(attempt.path)) attempt.finish("retry");
+                });
+            }
+        };
+        try { cm.registerDefaultNetworkCallback(network); }
+        catch (RuntimeException unavailable) { network = null; } // Timer retries remain available.
+    }
+
     private void retry() {
         if (active != this) return;
-        if (network == null) {
-            ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
-            try {
-                if (cm != null && cm.getActiveNetwork() == null) {
-                    network = new ConnectivityManager.NetworkCallback() {
-                        @Override public void onAvailable(Network n) {
-                            MAIN.post(() -> { if (active == LinxDispatch.this && network == this) pump(); });
-                        }
-                    };
-                    cm.registerDefaultNetworkCallback(network);
-                }
-            } catch (RuntimeException unavailable) { network = null; }
-        }
         timer.postDelayed(this::pump, 1000L << Math.min(3, failures++));
     }
 
@@ -91,6 +113,7 @@ final class LinxDispatch {
 
     private final class Attempt extends PrivateJobPage {
         private WebView web;
+        private Network path;
         private String nonce;
         private String device;
         private String epoch;
@@ -123,8 +146,11 @@ final class LinxDispatch {
                 }
                 try {
                     ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
-                    if (cm != null && cm.getActiveNetwork() == null) { finish("retry"); return; }
-                    unwatch();
+                    if (cm != null) {
+                        path = cm.getActiveNetwork();
+                        watch(cm, path);
+                        if (path == null) { finish("retry"); return; }
+                    }
                     timer.postDelayed(() -> finish("retry"), 15_000);
                     web = createView();
                     web.loadUrl(AccountJobRunner.PAGE);

@@ -91,6 +91,10 @@ final class LinxQueue {
         // Do not retain notification text, device keys or Android notification IDs.
         // Match equivalent presentations, including different decimal separators.
         boolean reading = msg.alert().equals("none");
+        // A queue consisting entirely of warnings has no safe slot for a
+        // number. Ignore it before touching the delivery or duplicate fences.
+        if (reading && queue.size() == CAP &&
+                queue.stream().noneMatch(e -> e.message().alert().equals("none"))) return false;
         long quiet = reading ? 45_000 : TTL;
         String hash = (reading ? "v" : "a") +
                 fingerprint((msg.alert() + "/" + msg.unit() + "/" + msg.value()).getBytes(StandardCharsets.UTF_8));

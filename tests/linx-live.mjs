@@ -42,7 +42,10 @@ async function session(phone) {
       failures.push('unexpected origin')
       return route.abort()
     }
-    if (phone && !['/v2/signal', '/v2/read', '/v2/get', '/v2/join', '/v2/pair'].includes(pathname))
+    if (
+      phone &&
+      !['/v2/signal', '/v2/read', '/v2/get', '/v2/join', '/v2/pair', '/v2/watch'].includes(pathname)
+    )
       failures.push('unexpected phone request ' + pathname)
     calls++
     if (phone && blocked) return route.abort('internetdisconnected')
@@ -149,6 +152,39 @@ try {
   await visible('низком сахаре')
   assert.equal(await send(reading({ value: 115, unit: 'mg/dL' })), 'sent')
   await visible('115')
+  await visible('низком сахаре')
+  assert.equal(await banner.locator('.linx-row').count(), 2)
+  await pc.getByRole('button', { name: 'Скрыть показание LinX' }).click()
+  assert.equal(await banner.locator('.linx-banner-value').count(), 0)
+  await visible('низком сахаре')
+  await pc.reload()
+  await pc.addScriptTag({ content: fixture })
+  await pc.evaluate(() => window.linxFixture.view())
+  await visible('низком сахаре')
+  assert.equal(await banner.locator('.linx-banner-value').count(), 0)
+  await pc.locator('summary').click()
+  ui = await app(phone)
+  const elapsed = await ui.evaluate(() => window.linxFixture.probe())
+  assert(Number.isSafeInteger(elapsed) && elapsed >= 0)
+  await visible('Сообщение с телефона получено')
+  await visible('низком сахаре')
+  const second = await ui.evaluate(() => window.linxFixture.probe())
+  assert(Number.isSafeInteger(second), 'a second request ignores the first receipt')
+  await pc.evaluate(() => window.linxFixture.view('another'))
+  await banner.waitFor({ state: 'detached' })
+  assert.equal(
+    await ui.evaluate(() =>
+      window.linxFixture.probe(900).then(
+        () => true,
+        () => false
+      )
+    ),
+    false
+  )
+  await ui.close()
+  await pc.evaluate(() => window.linxFixture.view())
+  await visible('низком сахаре')
+  console.log('Round trip to a matching profile confirmed. No answer from another profile.')
   assert.equal((await invoke(pc, 'inspect')).sensor, 1)
   await invoke(pc, 'revoke')
   await pc.getByText(/Связь устройств изменилась/).waitFor()

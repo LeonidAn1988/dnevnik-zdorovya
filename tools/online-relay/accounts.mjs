@@ -11,6 +11,7 @@ const MAX_PARTS = MAX_BYTES / (128 * KiB)
 const MAX_ACCOUNTS = 16
 const MAX_ACCOUNT_BYTES = 144 * MiB // a full replacement may coexist with the current head
 const MAX_TOTAL_BYTES = 384 * MiB
+const SIGNAL_WINDOW = 32
 const actions = ['create', 'invite', 'join', 'revoke', 'leave', 'read', 'missing', 'put', 'get', 'commit',
   'pair', 'signal', 'watch']
 export const accountActions = new Set(actions.map(action => '/v2/' + action))
@@ -64,12 +65,19 @@ function createSignals({ maxWaiters, pollMs, signalMs, token, digest, respond })
     }
   }
 
-  function watch(pair, line, res, after, wait) {
+  function watch(pair, line, res, after, wait, recent) {
     const index = line.events.findIndex(e => e.nonce === after)
-    // On first use, missed history or expiry, start with the latest event.
-    // A current cursor drains a short burst in order, even during reconnect.
-    const event = line.events[index]?.packet ? line.events[index + 1] : line.events.at(-1)
-    if (event) return respond(res, 200, { nonce: event.nonce, packet: event.packet })
+    if (recent) {
+      // Older entries only retain nonce fences. On reconnect a warning
+      // followed by a number must survive even if the cursor has expired.
+      const start = Math.max(index + 1, line.events.length - SIGNAL_WINDOW)
+      const events = line.events.slice(start).map(({ nonce, packet }) => ({ nonce, packet }))
+      if (events.length) return respond(res, 200, { events })
+    } else {
+      // Preserve the single-event contract, including latest on first use.
+      const event = line.events[index]?.packet ? line.events[index + 1] : line.events.at(-1)
+      if (event) return respond(res, 200, { nonce: event.nonce, packet: event.packet })
+    }
     if (!wait) return respond(res, 200)
     // Leave room for revocation, diary exchange and ordinary publications.
     if (waiting >= 48 || pair.toOwner.watchers.size + pair.toPeer.watchers.size >= maxWaiters) throw 429
@@ -84,7 +92,7 @@ function createSignals({ maxWaiters, pollMs, signalMs, token, digest, respond })
       release()
       respond(res, 200)
     }, pollMs).unref()
-    const watcher = { after, res, release }
+    const watcher = { after, recent, res, release }
     waiting++
     line.watchers.add(watcher)
     res.once('close', release)
@@ -97,12 +105,12 @@ function createSignals({ maxWaiters, pollMs, signalMs, token, digest, respond })
     if (!line.events.some(e => e.nonce === nonce)) {
       if (line.events.length >= 256) throw 429
       line.events.push({ nonce, packet, until: performance.now() + signalMs })
-      if (line.events.length > 32) line.events.at(-33).packet = undefined
+      if (line.events.length > SIGNAL_WINDOW) line.events.at(-SIGNAL_WINDOW - 1).packet = undefined
       arm(line)
       for (const watcher of line.watchers) {
         if (watcher.after === nonce) continue
         watcher.release()
-        respond(watcher.res, 200, { nonce, packet })
+        respond(watcher.res, 200, watcher.recent ? { events: [{ nonce, packet }] } : { nonce, packet })
       }
     }
     return respond(res, 200, { nonce })
@@ -126,7 +134,8 @@ function createSignals({ maxWaiters, pollMs, signalMs, token, digest, respond })
     expire(line)
     if (action === 'signal') return publish(line, res, body.nonce, body.packet)
     if (typeof body.wait !== 'boolean' || (body.after !== '' && !nonceOk(body.after))) throw 400
-    return watch(pair, line, res, body.after, body.wait)
+    if (body.recent !== undefined && typeof body.recent !== 'boolean') throw 400
+    return watch(pair, line, res, body.after, body.wait, body.recent)
   }
 
   return { handle, drop, close() { for (const id of pairs.keys()) drop(id, true) } }

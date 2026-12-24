@@ -92,7 +92,15 @@ async function setup(phone) {
       const day = new Date().setHours(0, 0, 0, 0)
       step = 'putMedicine'
       await storage.putMedicine(
-        { id: 'm', name: 'Пробный препарат', dose: '2', left: 10, expires: null, leftAt: day, stockUpdatedAt: day },
+        {
+          id: 'm',
+          name: 'Пробный препарат',
+          dose: '2',
+          left: 10,
+          expires: null,
+          leftAt: day,
+          stockUpdatedAt: day,
+        },
         false
       )
       step = 'putRegimen'
@@ -290,11 +298,34 @@ try {
     const pair = await activePair(link)
     const now = Date.now()
     await sendEvent(link, pair, nonce, {
-      person: base.people[0].id, alert: 'low', postedAt: now, receivedAt: now, nonce,
+      person: base.people[0].id,
+      alert: 'low',
+      postedAt: now,
+      receivedAt: now,
+      nonce,
     })
   }, randomBytes(16).toString('base64url'))
   await pc.locator('.linx-banner').getByText('LinX сообщает о низком сахаре').waitFor()
+  await phone.evaluate(async (nonce) => {
+    const { storedAccount, sendEvent, activePair } = window.fixture
+    const { link, base } = await storedAccount()
+    const pair = await activePair(link)
+    const now = Date.now()
+    await sendEvent(link, pair, nonce, {
+      person: base.people[0].id,
+      alert: 'none',
+      postedAt: now,
+      receivedAt: now,
+      nonce,
+      value: 5.8,
+      unit: 'mmol/L',
+    })
+  }, randomBytes(16).toString('base64url'))
+  await pc.locator('.linx-banner-value').filter({ hasText: '5,8' }).waitFor()
+  assert.equal(await pc.locator('.linx-row').count(), 2)
   await shot(pc, 'linx-orbit')
+  await pc.getByRole('button', { name: 'Скрыть показание LinX' }).click()
+  await pc.locator('.linx-banner').getByText('LinX сообщает о низком сахаре').waitFor()
   await pc.getByRole('button', { name: 'Скрыть сообщение LinX' }).click()
   await panel(pc)
   await area(pc).locator('.linx-settings summary').click()
@@ -364,7 +395,8 @@ try {
     await page.locator('.day-node[aria-label*="18:00"]').first().click()
     await page.locator('.oh-focus [data-regimen="r"][data-dose-action=mark]').first().waitFor()
   }
-  const action = (p, value) => p.locator('.oh-focus [data-regimen="r"][data-dose-action=' + value + ']').first()
+  const action = (p, value) =>
+    p.locator('.oh-focus [data-regimen="r"][data-dose-action=' + value + ']').first()
   // Two tabs share IndexedDB. A write from one must refresh the other even
   // if its next exchange compares two identical snapshots.
   const mirror = await pc.context().newPage()
@@ -414,7 +446,9 @@ try {
 } catch (error) {
   for (const page of [phone, pc])
     if (page && (await area(page).count())) {
-      console.error((await area(page).innerText()).replace(/[A-Z2-9]{4}(-[A-Z2-9]{4}){7}/g, '…').slice(0, 470))
+      console.error(
+        (await area(page).innerText()).replace(/[A-Z2-9]{4}(-[A-Z2-9]{4}){7}/g, '…').slice(0, 470)
+      )
     }
   throw error
 } finally {

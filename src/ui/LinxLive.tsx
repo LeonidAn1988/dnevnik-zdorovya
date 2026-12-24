@@ -28,46 +28,71 @@ const alertText = {
 }
 
 export function LinxBanner({ live }: Props) {
-  const { event, now, name } = live
-  if (!event || !live.enabled || live.other || !live.available) return null
-  const { value, unit, measuredAt, postedAt, alert } = event
-  const hasValue = alert === 'none' && value !== undefined && unit !== undefined
-  if (!hasValue && alert === 'none') return null
+  const { events, now, name, checkedAt, interrupted } = live
+  if (!live.enabled || live.other || !live.available || (!events.length && !checkedAt && !interrupted))
+    return null
   return (
     <aside className="linx-banner no-print" aria-label="С телефона">
-      <div className="linx-message">
-        <div className="linx-banner-heading" role="status" aria-atomic="true">
-          <span>
-            <strong>{name}</strong> ·{' '}
-            <span className={alert !== 'none' ? 'linx-warning' : undefined}>{alertText[alert]}</span>
-          </span>
-          {hasValue && (
-            <strong className="linx-banner-value">
-              {value.toLocaleString('ru-RU', { maximumFractionDigits: 6 })}{' '}
-              {unit === 'mg/dL' ? 'мг/дл' : 'ммоль/л'}
-            </strong>
-          )}
+      {interrupted && (
+        <div className="linx-info" role="status">
+          <strong>Нет связи с сервером.</strong> Последние сообщения могут быть неполными. Проверяем
+          подключение.
         </div>
-        <div className="linx-time">
-          {hasValue && (
-            <span>
-              {measuredAt ? (
-                <>
-                  Замер в <Time at={measuredAt} now={now} />
-                </>
-              ) : (
-                'Время замера неизвестно'
-              )}
-            </span>
-          )}
-          <span>
-            Уведомление в <Time at={postedAt} now={now} /> · {age(postedAt, now)}
-          </span>
+      )}
+      {events.map((event) => {
+        const { value, unit, measuredAt, postedAt, alert } = event
+        const hasValue = alert === 'none' && value !== undefined && unit !== undefined
+        if (!hasValue && alert === 'none') return null
+        const label =
+          events.length === 1
+            ? 'Скрыть сообщение LinX'
+            : hasValue
+            ? 'Скрыть показание LinX'
+            : 'Скрыть предупреждение • ' + alertText[alert]
+        return (
+          <div key={event.nonce} className="linx-row" data-linx={alert}>
+            <div className="linx-message">
+              <div className="linx-banner-heading" role="status" aria-atomic="true">
+                <span>
+                  <strong>{name}</strong> ·{' '}
+                  <span className={alert !== 'none' ? 'linx-warning' : undefined}>{alertText[alert]}</span>
+                </span>
+                {hasValue && (
+                  <strong className="linx-banner-value">
+                    {value.toLocaleString('ru-RU', { maximumFractionDigits: 6 })}{' '}
+                    {unit === 'mg/dL' ? 'мг/дл' : 'ммоль/л'}
+                  </strong>
+                )}
+              </div>
+              <div className="linx-time">
+                {hasValue && (
+                  <span>
+                    {measuredAt ? (
+                      <>
+                        Замер в <Time at={measuredAt} now={now} />
+                      </>
+                    ) : (
+                      'Время замера неизвестно'
+                    )}
+                  </span>
+                )}
+                <span>
+                  Уведомление в <Time at={postedAt} now={now} /> · {age(postedAt, now)}
+                </span>
+              </div>
+            </div>
+            <button type="button" className="btn" aria-label={label} onClick={() => live.dismiss(event)}>
+              Скрыть
+            </button>
+          </div>
+        )
+      })}
+      {!!checkedAt && (
+        <div className="linx-info" role="status">
+          Проверка связи · Сообщение с телефона получено в <Time at={checkedAt} now={now} />. Данные LinX не
+          передавались.
         </div>
-      </div>
-      <button type="button" className="btn" aria-label="Скрыть сообщение LinX" onClick={live.dismiss}>
-        Скрыть
-      </button>
+      )}
     </aside>
   )
 }
@@ -128,6 +153,24 @@ export function LinxSettings({ live }: Props) {
           </p>
         )}
         {error && <p role="alert">{error}</p>}
+        {android && live.available && !other && (
+          <div className="linx-check">
+            <button
+              type="button"
+              className="btn"
+              onClick={live.checkDelivery}
+              disabled={busy || live.testing}
+            >
+              {live.testing ? 'Ждём ответ компьютера…' : 'Проверить доставку на компьютер'}
+            </button>
+            <p role="status">
+              {live.testing
+                ? 'Ожидание до 20 секунд.'
+                : live.testResult ||
+                  'Включите приём LinX на компьютере для этого профиля. Проверка не требует датчика и доступа к уведомлениям.'}
+            </p>
+          </div>
+        )}
         {hint && <p>{hint}</p>}
         {active && (
           <button type="button" className="btn" disabled={busy} onClick={live.stop}>
@@ -146,8 +189,8 @@ export function LinxSettings({ live }: Props) {
                 : 'Включите передачу LinX на телефоне. Выбор профиля для приёма сохранится после перезапуска браузера. Оставьте страницу открытой. В фоне возможны задержки.'}
             </p>
             <p>
-              Сообщение видно до 3 минут. В архив оно не попадёт. Оставьте сигналы LinX включёнными на
-              телефоне.
+              Каждое сообщение видно до 3 минут. Число и предупреждения приходят отдельно и не попадают в
+              архив. Оставьте сигналы LinX включёнными на телефоне.
             </p>
           </>
         )}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Перенос дневника здоровья</title>
+  <link rel="stylesheet" href="./origin-migration.css">
+  <script defer src="./origin-migration.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Перенос дневника здоровья</h1>
+    <p class="address">Адрес этого дневника <strong id="address"></strong></p>
+    <p>Закройте остальные вкладки дневника и его установленное приложение в этом браузере. Создайте копию на прежнем адресе и восстановите её на новом.</p>
+    <p>В зашифрованную копию входят все записи этого браузера, фото анализов, архивы датчиков, настройки, следы удалений и данные подключённых сервисов. Файл остаётся на вашем устройстве.</p>
+    <section aria-labelledby="export-heading">
+      <h2 id="export-heading">1. Сохранить копию</h2>
+      <form id="export-form">
+        <label for="export-password">Пароль копии (не менее 12 знаков)</label>
+        <input id="export-password" type="password" minlength="12" autocomplete="new-password" required>
+        <label for="export-repeat">Повторите пароль</label>
+        <input id="export-repeat" type="password" minlength="12" autocomplete="new-password" required>
+        <button id="export-button" type="submit">Скачать зашифрованную копию</button>
+      </form>
+      <pre id="export-result" class="result" role="status" aria-live="polite" hidden></pre>
+      <p><a id="destination" href="https://health.leo-workbench.msk.ru/origin-migration.html">Перейти к переносу на новом адресе</a></p>
+    </section>
+    <section aria-labelledby="import-heading">
+      <h2 id="import-heading">2. Восстановить на новом адресе</h2>
+      <p>Откройте эту страницу до первого запуска дневника на новом адресе. Если здесь уже есть отличающаяся книга, восстановление остановится, чтобы сохранить обе версии.</p>
+      <form id="import-form">
+        <label for="import-file">Зашифрованная копия дневника</label>
+        <input id="import-file" type="file" accept=".json,application/json" required>
+        <label for="import-password">Пароль копии</label>
+        <input id="import-password" type="password" autocomplete="current-password" required>
+        <label class="check"><input type="checkbox" id="replace-device" required><span>Все вкладки и приложение дневника закрыты. После переноса буду пользоваться новым адресом на этом устройстве.</span></label>
+        <button id="import-button" type="submit">Восстановить и проверить</button>
+      </form>
+      <pre id="import-result" class="result" role="status" aria-live="polite" hidden></pre>
+      <p><a href="./" id="open-diary">Открыть дневник по этому адресу</a></p>
+    </section>
+    <p class="note">На новом адресе браузер может заново запросить доступ к тонометру, уведомлениям и файлу автоматической резервной копии. Временный сеанс просмотра на компьютере можно подключить повторно. Старый адрес и исходную копию сохраните до сверки дневника.</p>
+  </main>
+</body>
+</html>

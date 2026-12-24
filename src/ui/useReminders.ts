@@ -14,10 +14,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MeasureSubject } from '../logic/course'
 import { distinctName, MAX_PEOPLE } from '../logic/people'
-import { MAX_LABS_PER_PERSON, planReminders, snoozeIsRelevant, type LabSubject } from '../logic/reminders'
-import type { Reminder, ReminderAction } from '../platform/ports'
+import { doseKey, MAX_LABS_PER_PERSON, medicinesForReminder, planReminders, snoozeIsRelevant, type LabSubject } from '../logic/reminders'
+import { reminderPeopleOf } from '../logic/reminderAudience'
+import type { Reminder, ReminderAction, ReminderKey } from '../platform/ports'
+import { getAllMedicines, getAllRegimens, loadSettings } from '../db/store'
+import { startOfDay } from '../logic/days'
 import { platform } from '../platform/ports'
-import type { Dosing } from '../logic/regimen'
+import { dosings, type Dosing } from '../logic/regimen'
 import type { LabTest, Person, Regimen } from '../types'
 
 export interface RemindersInput {
@@ -51,7 +54,18 @@ export interface RemindersInput {
   /** Человек нажал на уведомление — ждёт экран, где ставится отметка. */
   onOpen: (day: number, about?: 'dose' | 'measure' | 'lab' | 'timer' | 'stock' | 'glucose', person?: string) => void
   /** Человек нажал «Принял» прямо в уведомлении. */
-  onTaken: (day: number, slot: string, person?: string) => void
+  onTaken: (day: number, slot: string, person?: string, key?: string | null) => void
+}
+
+// Холодный запуск может получить «Отложить» раньше первой отрисовки или
+// пересборки. Смотрим именно в базу, куда уже пришли правки с компьютера.
+export async function canSnooze(key: ReminderKey) {
+  if (key.kind !== 'dose' || !key.doseKey || startOfDay(key.day) !== key.day) return false
+  const [settings, boxes, regimens] = await Promise.all([loadSettings(), getAllMedicines(), getAllRegimens()])
+  const person = key.person ?? (settings.people.length === 1 ? settings.people[0].id : null)
+  if (!settings.remindersOn || !person || !reminderPeopleOf(settings).includes(person)) return false
+  const items = medicinesForReminder(dosings(boxes, regimens), settings.people, key.slot, key.day, Date.now(), person)
+  return items.some(item => !item.autoDeduct) && doseKey(items, key.day, key.slot) === key.doseKey
 }
 
 export function useReminders({
@@ -116,7 +130,7 @@ export function useReminders({
   loaded.current = ready
   const startupActions = useRef<ReminderAction[]>([])
   const dispatch = (action: ReminderAction) => {
-    if (action.kind === 'taken') handlers.current.onTaken(action.day, action.slot, action.person)
+    if (action.kind === 'taken') handlers.current.onTaken(action.day, action.slot, action.person, action.doseKey)
     else handlers.current.onOpen(action.day, action.about, action.person)
   }
 
@@ -128,7 +142,7 @@ export function useReminders({
       // people. Do not validate its owner against the empty startup settings.
       if (!loaded.current) startupActions.current.push(action)
       else dispatch(action)
-    })
+    }, canSnooze)
   }, [])
 
   useEffect(() => {
@@ -209,7 +223,7 @@ export function useReminders({
       // Подробный текст обязан входить в слепок: смена дозировки не меняет ни
       // идентификатор, ни короткую строку с названиями, и без этого в
       // уведомлении осталась бы старая цифра.
-      wanted.map((item) => [item.id, item.at, item.title, item.body, item.details, item.person, item.kind, item.day, item.slot, item.markable]),
+      wanted.map((item) => [item.id, item.at, item.title, item.body, item.details, item.person, item.kind, item.day, item.slot, item.markable, item.doseKey]),
     ])
     let живо = true
     pending.current = pending.current.catch(() => undefined).then(async () => {
@@ -225,7 +239,7 @@ export function useReminders({
         }
         if (!живо) return
         await reminders.schedule(wanted, sound, key =>
-          принимаетРасписание(key.person) && snoozeIsRelevant(planInput, key),
+          принимаетРасписание(key.person) && (key.kind !== 'dose' || !!key.doseKey) && snoozeIsRelevant(planInput, key),
         )
         if (живо) applied.current = appliedSnapshot
       } catch {

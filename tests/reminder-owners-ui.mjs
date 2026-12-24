@@ -8,6 +8,8 @@ import { chromium } from 'playwright'
 const out=process.env.EVIDENCE_DIR ?? 'reviews/evidence/paths-astra/reminder-owners'
 const app=`
 import {createRoot} from 'react-dom/client'
+import {notificationKey} from './tests/reminder-fixture'
+window.notificationKey=notificationKey
 import App from './src/App'
 import * as db from './src/db/store'
 import {installPlatform} from './src/platform/ports'
@@ -70,7 +72,8 @@ try {
     await page.addScriptTag({content:js})
     await page.evaluate(only=>window.start(only),mode==='single-recipient')
     await page.waitForFunction(()=>window.action && window.release)
-    const action={kind:'taken',day,slot:'08:00',person:mode==='removed'?'removed':mode==='ownerless'?undefined:mode==='merged'?'former':'p2'}
+    const doseKey=await page.evaluate(day=>window.notificationKey(day,'p2'),day)
+    const action={kind:'taken',doseKey,day,slot:'08:00',person:mode==='removed'?'removed':mode==='ownerless'?undefined:mode==='merged'?'former':'p2'}
     const send=()=>page.evaluate(action=>window.action(action),action)
     if(mode==='cold')await send()
     await page.evaluate(()=>window.release())

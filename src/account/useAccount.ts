@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useBackgroundSync } from './useBackgroundSync'
 import { AccountController, type Action, type Status } from './controller'
 
 export function useAccount(ready: boolean, apply: () => Promise<void>) {
@@ -11,5 +12,6 @@ export function useAccount(ready: boolean, apply: () => Promise<void>) {
     return session.start()
   }, [ready, apply])
   const send = useCallback((action: Action) => controller.current?.dispatch(action), [])
-  return { status, send }
+  const background = useBackgroundSync(status.backgroundDevice)
+  return { status, send, background }
 }

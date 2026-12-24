@@ -18,6 +18,7 @@ export type Action =
 
 export interface Status {
   connected: boolean
+  backgroundDevice?: string
   owner?: boolean
   endpoint?: string
   busy?: boolean
@@ -76,7 +77,8 @@ export class AccountController {
         owner: state.link.owner,
         endpoint: state.link.endpoint,
         revision: state.revision,
-        checked: this.view.checked ?? state.syncedAt,
+        checked: Math.max(this.view.checked ?? 0, state.syncedAt ?? 0) || undefined,
+        backgroundDevice: state.revision && !state.pendingJoin ? state.link.device : undefined,
         closing: !!state.closing,
         revoking: !!state.pendingRevocation,
       })
@@ -85,11 +87,17 @@ export class AccountController {
 
   start() {
     const wake = () => {
-      if (this.device) this.schedule(0)
+      if (this.device || this.reload) this.schedule(0)
+    }
+    const resume = () => {
+      if (this.device && typeof BroadcastChannel === 'undefined') this.reload = true
+      wake()
     }
     const visible = () => {
-      if (document.hidden) this.waiting?.abort()
-      else wake()
+      if (document.hidden) {
+        this.waiting?.abort()
+        if (!this.view.busy) this.transfer?.abort()
+      } else resume()
     }
     if (typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel('diary-account-v2')
@@ -104,7 +112,7 @@ export class AccountController {
       this.schedule(120)
     })
     window.addEventListener('online', wake)
-    window.addEventListener('focus', wake)
+    window.addEventListener('focus', resume)
     document.addEventListener('visibilitychange', visible)
     this.schedule(0)
     return () => {
@@ -117,7 +125,7 @@ export class AccountController {
       this.channel?.close()
       unsubscribe()
       window.removeEventListener('online', wake)
-      window.removeEventListener('focus', wake)
+      window.removeEventListener('focus', resume)
       document.removeEventListener('visibilitychange', visible)
     }
   }
@@ -159,7 +167,8 @@ export class AccountController {
       }
       return next
     }
-    if (!state || this.device !== state.link.device || state.closing || state.pendingRevocation) throw switched()
+    if (!state || this.device !== state.link.device || state.closing || state.pendingRevocation)
+      throw switched()
     if (action.kind === 'invite') {
       if (!state.revision || !state.link.owner) throw switched()
       const expiry = Date.now() + 300_000
@@ -169,7 +178,8 @@ export class AccountController {
       this.show({ code })
     } else if (action.kind === 'leave' || action.kind === 'revoke') {
       if (action.kind === 'revoke' && !state.link.owner) throw switched()
-      const next = action.kind === 'leave' ? { ...state, closing: true } : { ...state, pendingRevocation: true }
+      const next =
+        action.kind === 'leave' ? { ...state, closing: true } : { ...state, pendingRevocation: true }
       await this.replace(state, next)
       this.pending = undefined
       this.show({ code: undefined, review: undefined })
@@ -196,8 +206,20 @@ export class AccountController {
     try {
       state = await storedAccount()
       if (signal.aborted) return
+      // A suspended WebView can miss every broadcast, including the final
+      // one before process death. Refresh from IDB even when the network is down.
+      if (
+        this.device &&
+        (this.device !== state?.link.device ||
+          this.view.revision !== state.revision ||
+          (state.syncedAt ?? 0) > (this.view.checked ?? 0))
+      )
+        this.reload = true
       if (action) state = await this.command(state, action)
       this.describe(state)
+      // Timers, online events and storage writes can still fire in a hidden
+      // Activity. Only the opted-in native job may initiate automatic sync there.
+      if (document.hidden && !action) return
       if (this.reload) await this.refreshApp()
       if (!state || signal.aborted) return
       if (state.closing) {
@@ -216,6 +238,7 @@ export class AccountController {
       let hint: Awaited<ReturnType<typeof readAccount>> | undefined
       let decision = action?.kind === 'resolve' ? action.decision : undefined
       for (;;) {
+        if (document.hidden && !this.view.busy) return
         this.show({ syncing: true })
         const attempt = (this.transfer = new AbortController())
         const result = await exchange(state, attempt.signal, hint, this.pending, decision)
@@ -248,6 +271,7 @@ export class AccountController {
             peer: result.peer,
             revision: state.revision,
             checked: state.syncedAt,
+            backgroundDevice: state.link.device,
             offline: false,
             error: undefined,
             review: undefined,
@@ -289,7 +313,9 @@ export class AccountController {
         retry = 100 + Math.random() * 400
       } else {
         const message =
-          error instanceof AccountError || error instanceof DataProblem || error instanceof AccountOwnershipError
+          error instanceof AccountError ||
+          error instanceof DataProblem ||
+          error instanceof AccountOwnershipError
             ? error.message
             : 'Не удалось сохранить или проверить дневник. Проверьте свободное место и повторите обмен.'
         this.show({ error: message, offline: code === 'network' })
@@ -298,9 +324,10 @@ export class AccountController {
     } finally {
       this.transfer = undefined
       this.running = false
-      if (this.view.syncing || (this.view.busy && !this.action)) this.show({ syncing: false, busy: !!this.action })
+      if (this.view.syncing || (this.view.busy && !this.action))
+        this.show({ syncing: false, busy: !!this.action })
       if (this.dirty) this.schedule(this.action ? 0 : 120)
-      else if (retry !== undefined) this.schedule(retry)
+      else if (retry !== undefined && !document.hidden) this.schedule(retry)
     }
   }
 }

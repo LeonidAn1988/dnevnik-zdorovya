@@ -472,8 +472,11 @@ export interface BackupSource {
  * снялось бы отметкой анализа в тот же час.
  */
 export type ReminderKind = 'dose' | 'measure' | 'lab' | 'timer' | 'stock' | 'glucose'
+export type ReminderKey = Pick<Reminder, 'kind' | 'day' | 'slot' | 'person' | 'doseKey'>
 
 export interface Reminder {
+  /** Состав приёма в момент планирования. У остальных видов его нет. */
+  doseKey?: string
   /** Свой идентификатор: платформа адресует напоминания числами, не строками. */
   id: number
   kind: ReminderKind
@@ -513,6 +516,8 @@ export interface Reminder {
  * приложению об этом знать незачем.
  */
 export interface ReminderAction {
+  /** null у старой Android-карточки без снимка назначения. */
+  doseKey?: string | null
   kind: 'open' | 'taken'
   /**
    * О чём было напоминание. Нужно, чтобы нажатие вело туда, куда человека
@@ -584,7 +589,7 @@ export interface RemindersPort {
    * стояло» и «что должно стоять» — источник призрачных напоминаний о давно
    * отменённом препарате. Дешевле и надёжнее каждый раз ставить заново.
    */
-  schedule(reminders: Reminder[], soundId: string, isRelevant?: (key: Pick<Reminder, 'kind' | 'day' | 'slot' | 'person'>) => boolean): Promise<void>
+  schedule(reminders: Reminder[], soundId: string, isRelevant?: (key: ReminderKey) => boolean): Promise<void>
   cancelAll(): Promise<void>
 
   /**
@@ -604,7 +609,7 @@ export interface RemindersPort {
    * человек нажал «Принял» на заблокированном экране, приложение при этом было
    * закрыто — система запускает его и отдаёт событие.
    */
-  onAction(handler: (action: ReminderAction) => void): () => void
+  onAction(handler: (action: ReminderAction) => void, canSnooze?: (key: ReminderKey) => Promise<boolean>): () => void
 
   /**
    * Открыть системный экран, где меняются громкость и вибрация.

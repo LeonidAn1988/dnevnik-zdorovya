@@ -10,6 +10,7 @@ import { DEFAULT_SETTINGS } from '../src/db/store'
 import { installPlatform } from '../src/platform/ports'
 import { webPlatform } from '../src/platform/web'
 import { dosings } from '../src/logic/regimen'
+import { buildReminders } from '../src/logic/reminders'
 
 const w = window as any
 const root = createRoot(document.getElementById('root')!)
@@ -26,7 +27,14 @@ const fake: any = {
   storage: {...webPlatform.storage,allTombstones:async()=>{w.graveReads++;if(w.failGraves||w.graveReads===w.readFailureAt)throw new Error('test tombstone read failure');return w.graves},requestDurability:async()=>true},
   files: {...webPlatform.files,canShare:()=>true,save:async(_name:string,content:string)=>{w.savedFiles.push(JSON.parse(content));return true},share:async(_name:string,content:string)=>{w.sharedFiles.push(JSON.parse(content));return true}},
   backup: {...webPlatform.backup,isSupported:()=>true,target:async()=>'backup.json',write:(content:string)=>new Promise(r=>w.writes.push({content,complete:()=>{w.file=JSON.parse(content);r('ok')}}))},
-  reminders: {isSupported:()=>true,onAction:()=>()=>{},exactTiming:async()=>exact,permission:()=>{w.reminderCalls.push('permission');return permission.promise},schedule:async(wanted:any[],_sound:any,keep:any)=>{w.reminderCalls.push('schedule');w.pending=wanted;w.lastExact=exact;if(w.stopKey)w.snoozeRelevant=keep(w.stopKey)},cancelAll:async()=>{w.reminderCalls.push('cancelAll');w.pending=[]}},
+  reminders: {isSupported:()=>true,onAction:()=>()=>{},exactTiming:async()=>exact,permission:()=>{w.reminderCalls.push('permission');return permission.promise},schedule:async(wanted:any[],_sound:any,keep:any)=>{
+    w.reminderCalls.push('schedule');w.pending=wanted;w.lastExact=exact
+    if(w.stopKey) {
+      w.snoozeRelevant=keep(w.stopKey)
+      w.snoozeStale=keep({...w.stopKey,doseKey:'replaced'})
+      w.snoozeLegacy=keep({...w.stopKey,doseKey:undefined})
+    }
+  },cancelAll:async()=>{w.reminderCalls.push('cancelAll');w.pending=[]}},
 }
 installPlatform(fake)
 const m=(sys:number)=>({id:'m1',kind:'bp',person:'p',user:1,source:'manual',ts:Date.now()-1000,sys,dia:80,bpm:70})
@@ -50,9 +58,10 @@ function ReminderHarness() {
 function StopReminderHarness() {
   const day = new Date(); day.setHours(0,0,0,0)
   const [regimens,setRegimens] = useState<any[]>([{id:'reg',medicineId:'med',person:'p',times:['08:00'],perTime:1,endsAt:day.getTime()}])
-  w.stopKey={kind:'dose',day:day.getTime(),slot:'08:00'}
+  const medicines=dosings([{id:'med',name:'Medicine',left:20,expires:null,dose:''}],regimens)
+  w.stopKey ??= buildReminders(medicines,day.getTime(),{repeat:false})[0]
   w.stopCourse=()=>setRegimens(old=>old.map(r=>({...r,stoppedAt:Date.now(),scheduleUpdatedAt:Date.now()})))
-  useReminders({medicines:dosings([{id:'med',name:'Medicine',left:20,expires:null,dose:''}],regimens),subjects:[],labs:[],regimens,enabled:true,people:[{id:'p',name:'Test'}],sound:'system',repeat:false,ready:true,onOpen:()=>{},onTaken:()=>{}})
+  useReminders({medicines,subjects:[],labs:[],regimens,enabled:true,people:[{id:'p',name:'Test'}],sound:'system',repeat:false,ready:true,onOpen:()=>{},onTaken:()=>{}})
   return null
 }
 w.runStopReminder=()=>root.render(<StopReminderHarness/>)

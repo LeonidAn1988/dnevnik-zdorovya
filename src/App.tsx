@@ -61,7 +61,7 @@ import { depthOf, pathOf, pop, prune, push, replaceTop, rootStack, tabOf, tapTab
 import { platform } from './platform/ports'
 import { normalizeSettings, SUBSCREENS, SUBSCREEN_TITLE, type Subscreen } from './logic/settings'
 import { ReminderNudge } from './ui/ReminderNudge'
-import { medicinesForReminder } from './logic/reminders'
+import { doseKey, medicinesForReminder } from './logic/reminders'
 import { courseToday, measurePlanOf, measureSubjects, setMeasurePlan } from './logic/course'
 import { Onboarding } from './ui/Onboarding'
 import { WhosePhone } from './ui/WhosePhone'
@@ -946,7 +946,7 @@ export default function App() {
    * отметок несколько.
    */
   const performMarkTaken = useCallback(
-    async (regimenId: string, plannedTs: number, undo: boolean, owner: string) => {
+    async (regimenId: string, plannedTs: number, undo: boolean, owner: string, expectedDose?: string) => {
       const [cabinet, курсы] = await Promise.all([getAllMedicines(), getAllRegimens()])
       const курс = курсы.find((r) => r.id === regimenId)
       const коробка = курс && cabinet.find((item) => item.id === курс.medicineId)
@@ -954,6 +954,10 @@ export default function App() {
       const slots = dosesOn(dosing(коробка, курс), plannedTs, Date.now())
       const slot = slots.find(row => undo ? row.takenAt === plannedTs : plannedAt(plannedTs, row.time) === plannedTs)
       if (!slot) throw new Error('Время приёма изменилось. Проверьте расписание.')
+      // Пока отметка ждала очереди, фоновый обмен мог изменить саму дозу.
+      if (expectedDose && expectedDose !== doseKey([dosing(коробка, курс)], startOfDay(plannedTs), slot.time)) {
+        throw new Error('Назначение изменилось. Проверьте состав приёма.')
+      }
       if (!undo && slot.takenAt !== null && slot.takenAt !== plannedTs) return
       if (!undo && курс.taken?.includes(plannedTs) && (курс.intakeState?.[String(plannedTs)]?.at ?? 0) > 0) {
         if (курс.meal === 'before' && курс.mealMinutes && startOfDay(plannedTs) === startOfDay(Date.now())) await handleMealTimer(regimenId, 'eat', plannedTs, owner)
@@ -989,11 +993,11 @@ export default function App() {
   // Serialize shared-stock writes and coalesce repeated taps on the same dose.
   const markQueue = useRef<Promise<void>>(Promise.resolve())
   const pendingMarks = useRef(new Map<string, Promise<void>>())
-  const handleMarkTaken = useCallback((id: string, planned: number, undo: boolean, owner: string) => {
+  const handleMarkTaken = useCallback((id: string, planned: number, undo: boolean, owner: string, expectedDose?: string) => {
     const key = JSON.stringify([owner, id, planned, undo])
     const pending = pendingMarks.current.get(key)
     if (pending) return pending
-    const work = markQueue.current.catch(() => undefined).then(() => performMarkTaken(id, planned, undo, owner))
+    const work = markQueue.current.catch(() => undefined).then(() => performMarkTaken(id, planned, undo, owner, expectedDose))
       .catch(error => {
         setSaveFailed(error instanceof Error ? error.message : String(error))
         throw error
@@ -1179,7 +1183,7 @@ export default function App() {
   }, [])
 
   const handleReminderTaken = useCallback(
-    async (day: number, slot: string, person?: string) => {
+    async (day: number, slot: string, person?: string, expected?: string | null) => {
       const minutes = parseTime(slot)
       if (minutes === null) return
       // День приводим к местной полуночи заново. Уведомление несёт момент,
@@ -1226,8 +1230,14 @@ export default function App() {
       updateSettings(prev => prev.people.some(p => p.id === owner) ? { ...prev, activePerson: owner } : prev)
       setReminderDay(startOfDay(day))
       setTab('intake')
-      for (const приём of medicinesForReminder(cabinet, people, slot, day, now, owner)) {
-        await handleMarkTaken(приём.regimenId, planned, false, owner)
+      const items = medicinesForReminder(cabinet, people, slot, day, now, owner)
+      if (!expected || expected !== doseKey(items, day, slot) || startOfDay(day) !== day ||
+        !настройки.remindersOn || !reminderPeopleOf(настройки).includes(owner)) {
+        setTimerNotice('Приём не отмечен. Напоминание устарело. Проверьте состав и дозировки.')
+        return
+      }
+      for (const приём of items) {
+        await handleMarkTaken(приём.regimenId, planned, false, owner, doseKey([приём], day, slot))
       }
     },
     [handleMarkTaken, setTab, updateSettings],
@@ -1350,9 +1360,9 @@ export default function App() {
     // Третий аргумент — человек. Замыкание из двух параметров совместимо по типу,
     // и TypeScript не заметил бы потерю: проверка сквозной проводки — в тестах
     // `medicinesForReminder`, а не здесь.
-    onTaken: (day, slot, person) => {
+    onTaken: (day, slot, person, expected) => {
       openedByReminder.current = true
-      void handleReminderTaken(day, slot, person).catch(error => {
+      void handleReminderTaken(day, slot, person, expected).catch(error => {
         setSaveFailed(error instanceof Error ? error.message : String(error))
       })
     },

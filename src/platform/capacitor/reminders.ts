@@ -26,12 +26,14 @@ import { registerPlugin } from '@capacitor/core'
 import type {
   Reminder,
   ReminderAction,
+  ReminderKey,
   ReminderHealth,
   ReminderPermission,
   ReminderSound,
   RemindersPort,
 } from '../ports'
 import type { SoundScreen } from '../../types'
+import { REMINDER_ID_MAX } from '../../logic/reminders'
 
 /** Свой нативный плагин: переходы на системные экраны. */
 interface SystemSettingsPlugin {
@@ -141,13 +143,12 @@ const ШАГ_ПРОБЫ = 4000
  * тем же звуком, что и остальные — иначе человек его не узнает.
  */
 let lastSound = 'system'
-type ReminderKey = Pick<Reminder, 'kind' | 'day' | 'slot' | 'person'>
 let currentRelevance: ((key: ReminderKey) => boolean) | undefined
 function notificationIsRelevant(extra: unknown): boolean {
   if (!currentRelevance) return true
   const e = (extra ?? {}) as Partial<ReminderKey>
   return typeof e.day === 'number' && typeof e.slot === 'string' &&
-    currentRelevance({ kind: e.kind ?? 'dose', day: e.day, slot: e.slot, person: e.person })
+    currentRelevance({ kind: e.kind ?? 'dose', day: e.day, slot: e.slot, person: e.person, doseKey: e.doseKey })
 }
 
 let actionsReady: Promise<void> | null = null
@@ -291,22 +292,43 @@ export const capacitorReminders: RemindersPort = {
    * у нас выводятся из дня и приёма, поэтому повторная постановка того же
    * идентификатора просто заменяет прежнее — снимать заранее незачем.
    */
-  async schedule(reminders: Reminder[], soundId: string, isRelevant?: (key: Pick<Reminder, 'kind' | 'day' | 'slot' | 'person'>) => boolean) {
+  async schedule(reminders: Reminder[], soundId: string, isRelevant?: (key: ReminderKey) => boolean) {
     currentRelevance = isRelevant
     if (!reminders.length && !isRelevant) {
       await this.cancelAll()
       return
     }
 
-    // Убираем из шторки то, что уже показано, но в новом наборе не значится:
-    // отмеченный приём иначе оставляет стопку карточек, и человек смотрит на
-    // напоминание о том, что он уже сделал.
+    // После правок на компьютере у следующего приёма может оказаться номер
+    // уведомления, которое человек ещё видит. Плагин снимает его при schedule.
+    const reservedDoseIds = new Set<number>()
+    // У уже показанного приёма нет ID в будущем наборе. Проверяем его состав,
+    // чтобы возврат в приложение не убрал действующую карточку раньше отметки.
     try {
       const { notifications: показанные } = await LocalNotifications.getDeliveredNotifications()
       const нужные = new Set(reminders.map((item) => item.id))
-      const лишние = показанные.filter(item => item.id < SNOOZE_BASE
-        ? !нужные.has(item.id)
-        : item.id < PREVIEW_ID && !notificationIsRelevant(item.extra))
+      // На Android getDeliveredNotifications отдаёт системные data, а extra
+      // с днём, владельцем и составом доступны отдельно из хранилища плагина.
+      const missing = показанные.filter(item => !item.extra && item.id >= 0 &&
+        (item.id <= REMINDER_ID_MAX || (item.id >= SNOOZE_BASE && item.id < PREVIEW_ID)))
+      const stored = missing.length && typeof LocalNotifications.getByIds === 'function' ? (await LocalNotifications.getByIds({
+        ids: missing.map(item => item.id),
+      })).notifications : []
+      const byId = new Map(stored.map(item => [item.id, item.extra]))
+      const лишние = показанные.filter(item => {
+        if (item.id >= PREVIEW_ID || item.id < 0) return false
+        const extra = item.extra ?? byId.get(item.id)
+        if (item.id >= SNOOZE_BASE) {
+          if (!notificationIsRelevant(extra)) return true
+          reservedDoseIds.add(item.id - SNOOZE_BASE)
+          return false
+        }
+        if (extra?.kind === 'dose' && extra.doseKey && isRelevant && notificationIsRelevant(extra)) {
+          reservedDoseIds.add(item.id)
+          return false
+        }
+        return !нужные.has(item.id)
+      })
       if (лишние.length) await LocalNotifications.removeDeliveredNotifications({ notifications: лишние })
     } catch {
       // Не смертельно: карточка в шторке переживаема, а падать из-за неё нельзя.
@@ -357,11 +379,29 @@ export const capacitorReminders: RemindersPort = {
     try {
       ожидают = (await LocalNotifications.getPending()).notifications
       занято = ожидают.filter(({ id }) => id >= SNOOZE_BASE).length
+      for (const { id, extra } of ожидают) {
+        if (id >= SNOOZE_BASE && id < PREVIEW_ID && notificationIsRelevant(extra)) {
+          reservedDoseIds.add(id - SNOOZE_BASE)
+        }
+      }
     } catch {
       // Не узнали, что стоит — считаем место занятым под завязку: лучше
       // поставить меньше напоминаний, чем закрыться на постановке.
       занято = ALARM_HEADROOM
       уборкаУдалась = false
+    }
+
+    // Тот же порядок, что у AccountReminderDiff при закрытом приложении.
+    // Базовый номер отложенного резервируем тоже, чтобы второе «позже»
+    // не переписало первую просьбу. Исходный план остаётся неизменным.
+    if (reservedDoseIds.size) {
+      const used = new Set([...reservedDoseIds, ...reminders.map(item => item.id)])
+      let spare = REMINDER_ID_MAX
+      reminders = reminders.map(item => {
+        if (item.kind !== 'dose' || !reservedDoseIds.has(item.id)) return item
+        while (used.has(spare)) spare--
+        return { ...item, id: spare-- }
+      })
     }
 
     // Последняя защита от потолка. Набор и так обрезан в `planReminders`, но
@@ -386,12 +426,12 @@ export const capacitorReminders: RemindersPort = {
         const лишние = ожидают.filter(({ id, extra }) => {
           if (id >= PREVIEW_ID) return false
           if (id >= SNOOZE_BASE) {
-            const e = (extra ?? {}) as { kind?: string; day?: number; slot?: string; person?: string }
+            const e = (extra ?? {}) as Partial<ReminderKey>
             return (
               e.day !== undefined &&
               e.slot !== undefined &&
               isRelevant !== undefined &&
-              !isRelevant({ kind: (e.kind ?? 'dose') as Reminder['kind'], day: e.day, slot: e.slot, person: e.person })
+              !isRelevant({ kind: e.kind ?? 'dose', day: e.day, slot: e.slot, person: e.person, doseKey: e.doseKey })
             )
           }
           return !нужные.has(id)
@@ -445,7 +485,7 @@ export const capacitorReminders: RemindersPort = {
         // без рода нажатие на карточке измерения отметило бы приём таблеток:
         // 08:00 у приёма стоит по умолчанию, так что совпадение времён здесь
         // не край, а норма.
-        extra: { kind: item.kind, slot: item.slot, day: item.day, step: item.step, person: item.person },
+        extra: { kind: item.kind, slot: item.slot, day: item.day, step: item.step, person: item.person, doseKey: item.doseKey },
         // Два флага, и оба выяснены на живом телефоне, а не по документации.
         //
         // `isExactNotification` включаем только когда разрешение уже есть.
@@ -531,11 +571,12 @@ export const capacitorReminders: RemindersPort = {
     }
   },
 
-  onAction(handler: (action: ReminderAction) => void) {
+  onAction(handler: (action: ReminderAction) => void, canSnooze?: (key: ReminderKey) => Promise<boolean>) {
     let живо = true
-    const подписка = LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+    const подписка = LocalNotifications.addListener('localNotificationActionPerformed', async (event) => {
       if (!живо) return
       const extra = (event.notification.extra ?? {}) as {
+        doseKey?: string
         kind?: string
         slot?: string
         day?: number
@@ -544,6 +585,14 @@ export const capacitorReminders: RemindersPort = {
       if (typeof extra.slot !== 'string' || typeof extra.day !== 'number') return
 
       if (event.actionId === 'snooze') {
+        if (extra.kind !== 'dose') return
+        if (canSnooze && !await canSnooze({
+          kind: 'dose', day: extra.day, slot: extra.slot, person: extra.person, doseKey: extra.doseKey,
+        }).catch(() => false)) {
+          if (живо) handler({ kind: 'open', about: 'dose', day: extra.day, slot: extra.slot, person: extra.person })
+          return
+        }
+        if (!живо) return
         if (!notificationIsRelevant(extra)) return
         // Откладывание — целиком забота платформы: приложению незачем знать,
         // что человек попросил напомнить попозже, набор от этого не меняется.
@@ -563,6 +612,7 @@ export const capacitorReminders: RemindersPort = {
                 id: SNOOZE_BASE + (event.notification.id % SNOOZE_BASE),
                 title: event.notification.title,
                 body: event.notification.body ?? '',
+                largeBody: event.notification.largeBody,
                 channelId: канал,
                 actionTypeId: ACTION_TYPE,
                 extra: event.notification.extra,
@@ -581,6 +631,9 @@ export const capacitorReminders: RemindersPort = {
                 id: SNOOZE_BASE + (event.notification.id % SNOOZE_BASE),
                 title: event.notification.title,
                 body: event.notification.body ?? '',
+                largeBody: event.notification.largeBody,
+                isExactNotification: false,
+                isExactMandatory: false,
                 actionTypeId: ACTION_TYPE,
                 extra: event.notification.extra,
                 schedule: { at: new Date(Date.now() + SNOOZE_MIN * 60_000), allowWhileIdle: true },
@@ -595,7 +648,8 @@ export const capacitorReminders: RemindersPort = {
         // «Принял» — только у приёма. У измерения этой кнопки нет вовсе, но
         // проверяем и здесь: карточка могла прийти из старой сборки, где рода
         // ещё не было, и тогда «Принял» отметило бы чужие таблетки.
-        kind: event.actionId === 'taken' && extra.kind !== 'measure' ? 'taken' : 'open',
+        kind: event.actionId === 'taken' && extra.kind === 'dose' ? 'taken' : 'open',
+        doseKey: typeof extra.doseKey === 'string' ? extra.doseKey : null,
         about: extra.kind === 'measure' || extra.kind === 'lab' || extra.kind === 'dose' || extra.kind === 'timer' || extra.kind === 'stock' || extra.kind === 'glucose' ? extra.kind : undefined,
         slot: extra.slot,
         day: extra.day,

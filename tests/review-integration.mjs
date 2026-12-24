@@ -103,6 +103,8 @@ try {
     await page.waitForFunction(()=>window.reminderCalls.filter(c=>c==='schedule').length===1)
     assert.equal(await page.evaluate(()=>window.pending.length),0)
     assert.equal(await page.evaluate(()=>window.snoozeRelevant),true)
+    assert.equal(await page.evaluate(()=>window.snoozeStale),false)
+    assert.equal(await page.evaluate(()=>window.snoozeLegacy),false)
     await page.clock.setSystemTime(new Date(2026,9,3,8,5,25))
     await page.evaluate(()=>window.stopCourse())
     await page.waitForFunction(()=>window.reminderCalls.filter(c=>c==='schedule').length===2)

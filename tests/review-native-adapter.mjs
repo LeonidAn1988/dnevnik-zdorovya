@@ -102,4 +102,30 @@ action({actionId:'snooze',notification:self})
 await new Promise(r=>setImmediate(r))
 assert(!pending.has(self.id),'cancel-all disables stale snooze actions')
 console.log('ok Native audience: delivered snooze removed, stale action rejected, selected person retained, cancel-all respected')
+const cards = [
+  {id:123,extra:{kind:'dose',slot:'08:00',day,doseKey:'valid'}},
+  {id:20_000_123,extra:{kind:'dose',slot:'08:00',day,doseKey:'valid'}},
+  {id:20_000_124,extra:{kind:'dose',slot:'08:00',day,doseKey:'changed'}},
+]
+delivered.clear()
+for (const {id} of cards) delivered.set(id,{id,data:{}})
+delivered.set(50_000_001,{id:50_000_001,data:{}})
+globalThis.nativeReviewNotifications.getByIds = async ({ids}) => ({
+  notifications: cards.filter(card=>ids.includes(card.id)),
+})
+await capacitorReminders.schedule([],'system',key=>key.doseKey==='valid')
+assert.deepEqual([...delivered.keys()],[123,20_000_123,50_000_001])
+const future = buildReminders(doses, at(7), { repeat: false })[0]
+const shifted = [{ ...future, slot: '11:00', at: at(11), id: 123, doseKey: 'next' },
+  { ...future, slot: '12:00', at: at(12), id: 124, doseKey: 'last' }]
+pending.set(20_000_124, { id: 20_000_124, extra: { ...cards[0].extra } })
+for (let run = 0; run < 2; run++) {
+  await capacitorReminders.schedule(shifted, 'system', key => key.doseKey === 'valid')
+  assert.deepEqual([...pending.keys()].sort((a,b)=>a-b), [16_777_214,16_777_215,20_000_124])
+  assert.deepEqual(shifted.map(row=>row.id), [123,124])
+  assert(delivered.has(123))
+}
+await capacitorReminders.schedule([],'system',()=>false)
+assert.deepEqual([...delivered.keys()],[50_000_001])
+console.log('PASS Android delivered data: look up extra, retain current cards and leave CGM alone')
 Date.now = originalNow

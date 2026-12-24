@@ -55,6 +55,19 @@
         <!-- Internal timer only. No external glucose broadcasts or notification listener. -->
         <receiver android:name=".cgm.CgmWakeReceiver" android:exported="false" />
 
+        <!-- Отдельное согласие на периодический обмен аккаунта v2.
+             Задачу может запустить только системный планировщик. -->
+        <service
+            android:name=".AccountJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".AccountJobReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Только на время явно включённого обмена. При закрытии задачи
              передача заканчивается, после перезапуска не возобновляется. -->
         <service
@@ -75,6 +88,8 @@
     <!-- Разрешения -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 

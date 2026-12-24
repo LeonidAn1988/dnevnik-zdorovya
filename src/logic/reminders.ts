@@ -34,7 +34,7 @@ import {
   type MeasureSubject,
 } from './course'
 import { timesOf, dosesOn, normalizeTimes, parseTime, perTimeOf, formatCount } from './medicines'
-import type { Reminder } from '../platform/ports'
+import type { Reminder, ReminderKey } from '../platform/ports'
 import type { Dosing } from './regimen'
 import { DEFAULT_LAB_TIME, WINDOW_DAYS, formatDay, occurrencesOf, resultFor } from './labs'
 import type { LabTest, Person, Regimen, SoundScreen } from '../types'
@@ -156,6 +156,18 @@ export function doseLine(medicine: Dosing, owner?: string | null, day?: number):
     .filter(Boolean)
     .join(', ')
   return хвост ? `${голова} — ${хвост}` : голова
+}
+
+// Идентификатор Android-уведомления повторно используется после перестановки
+// курсов. Сверяем само назначение на этот день, включая неокруглённое количество.
+// Покупка упаковки, порядок записей и отметка на другое время его не меняют.
+export function doseKey(items: Dosing[], day: number, slot: string): string {
+  const rows = [...items].sort((a, b) => a.regimenId < b.regimenId ? -1 : a.regimenId > b.regimenId ? 1 : 0)
+    .map(m => [
+      m.person, m.regimenId, m.boxId, m.name, m.dose, m.form, m.doseUnit, m.stockUnit,
+      m.dropsPerMl, perTimeOf(m, day), !!m.autoDeduct, m.meal, m.mealMinutes,
+    ])
+  return JSON.stringify([day, slot, rows])
 }
 
 /**
@@ -337,6 +349,7 @@ export function buildReminders(
       if (!ждут.length) return
 
       const содержимое = (items: Dosing[]) => ({
+        doseKey: doseKey(items, день, time),
         markable: items.some(m => !m.autoDeduct),
         details: items.map(m => doseLine(m, null, день)).join('\n'),
         body: shortBody(items.map(m => m.name)),
@@ -623,7 +636,7 @@ export interface PlanInput {
 }
 
 /** Актуальность просьбы «позже» не зависит от оставшихся будущих повторов. */
-export function snoozeIsRelevant(input: PlanInput, key: Pick<Reminder, 'kind' | 'day' | 'slot' | 'person'>): boolean {
+export function snoozeIsRelevant(input: PlanInput, key: ReminderKey): boolean {
   const plan = planReminders({
     ...input,
     // Якорь перед сутками приёма позволяет увидеть и уже прошедший слот.
@@ -635,7 +648,8 @@ export function snoozeIsRelevant(input: PlanInput, key: Pick<Reminder, 'kind' | 
     labs: input.labs?.filter(s => !key.person || s.person === key.person),
     options: { ...input.options, repeat: false, horizonDays: 2 },
   })
-  return plan.some(r => r.kind === key.kind && r.day === key.day && r.slot === key.slot && r.person === key.person && (r.kind !== 'dose' || r.markable))
+  return plan.some(r => r.kind === key.kind && r.day === key.day && r.slot === key.slot &&
+    r.person === key.person && (r.kind !== 'dose' || (r.markable && (!key.doseKey || r.doseKey === key.doseKey))))
 }
 
 /**

@@ -78,7 +78,8 @@ function Connect({ account }: { account: Account }) {
   return (
     <>
       <p>
-        Один дневник на телефоне и компьютере. Изменения и удаления со всех профилей появятся на обоих устройствах.
+        Один дневник на телефоне и компьютере. Изменения и удаления со всех профилей появятся на обоих
+        устройствах.
       </p>
       <div className="online-mode">
         {(['create', 'join'] as const).map((mode) => (
@@ -153,6 +154,66 @@ function Connect({ account }: { account: Account }) {
   )
 }
 
+function Background({ account }: { account: Account }) {
+  const mode = account.background
+  if (!mode) return null
+  const outcome = {
+    done: 'Дневник сверен в фоне',
+    retry: 'Фоновая сверка не завершилась. Android повторит попытку',
+    review: 'При фоновой сверке нашлись расхождения',
+    invalid: 'Не удалось проверить данные. Нажмите «Сверить сейчас»',
+    reminders: 'Данные получены. Проверьте напоминания на телефоне',
+    disconnected: 'Фоновый обмен остановлен',
+  }
+  return (
+    <div className="stack account-background">
+      <h3>Фоновая синхронизация</h3>
+      <p role="status">
+        {mode.enabled === undefined
+          ? mode.error
+            ? 'Режим неизвестен'
+            : 'Проверяем режим Android'
+          : mode.enabled
+          ? 'Включена на этом телефоне'
+          : 'Выключена на этом телефоне'}
+      </p>
+      {mode.enabled && mode.lastRun && mode.result && (
+        <p>
+          {outcome[mode.result]} · {new Date(mode.lastRun).toLocaleString('ru-RU')}
+        </p>
+      )}
+      <p className="muted">
+        {mode.enabled
+          ? 'После закрытия дневника телефон сверяет все профили'
+          : 'Если включить обмен, телефон будет сверять все профили и при закрытом дневнике'}{' '}
+        при первой возможности, затем примерно раз в 15 минут. Android может задержать обмен. После
+        принудительной остановки откройте дневник снова.
+      </p>
+      {mode.error && <p role="alert">{mode.error}</p>}
+      {mode.error && mode.enabled === undefined && (
+        <button type="button" className="btn" disabled={mode.busy} onClick={mode.stop}>
+          Отключить обмен в фоне
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn"
+        disabled={
+          mode.busy ||
+          (!mode.enabled && (account.status.busy || account.status.closing || account.status.revoking))
+        }
+        onClick={mode.toggle}
+      >
+        {mode.enabled === undefined
+          ? 'Проверить режим'
+          : mode.enabled
+          ? 'Отключить обмен в фоне'
+          : 'Включить обмен в фоне'}
+      </button>
+    </div>
+  )
+}
+
 function Linked({ account }: { account: Account }) {
   const { status, send } = account
   const [confirmation, confirm] = useState<'revoke' | 'leave'>()
@@ -186,10 +247,17 @@ function Linked({ account }: { account: Account }) {
       </div>
       {blocked && (
         <p>
-          Пока сервер не подтвердил отключение, доступ может сохраняться. Откройте дневник при подключении к сети.
+          Пока сервер не подтвердил отключение, доступ может сохраняться. Откройте дневник при подключении к
+          сети.
         </p>
       )}
       {review && !blocked && <Preview account={account} review={review} />}
+      {status.peer && !review && !blocked && (
+        <p className="muted">
+          Время сверки показывает связь с сервером. Второе устройство может быть без сети.
+        </p>
+      )}
+      <Background account={account} />
       {owner && !!status.revision && !status.peer && !review && !blocked && (
         <div className="stack">
           {code && (
@@ -242,8 +310,8 @@ function Linked({ account }: { account: Account }) {
               : 'Остановить обмен на этом устройстве?'}
           </strong>
           <p>
-            Уже полученные записи останутся на устройствах. Изменения без связи могут остаться только там, где их
-            внесли.
+            Уже полученные записи останутся на устройствах. Изменения без связи могут остаться только там, где
+            их внесли.
           </p>
           <div className="online-mode">
             <button className="btn" onClick={() => confirm(undefined)}>
@@ -257,7 +325,11 @@ function Linked({ account }: { account: Account }) {
                 confirm(undefined)
               }}
             >
-              {confirmation === 'revoke' ? 'Да, закрыть доступ' : owner ? 'Да, удалить аккаунт' : 'Да, отключить'}
+              {confirmation === 'revoke'
+                ? 'Да, закрыть доступ'
+                : owner
+                ? 'Да, удалить аккаунт'
+                : 'Да, отключить'}
             </button>
           </div>
         </div>
@@ -299,16 +371,17 @@ export function AccountPanel({
       <details className="online-info">
         <summary>Какие данные синхронизируются</summary>
         <p>
-          Все профили, измерения, аптечка и остатки, курсы и отметки, анализы со снимками, импортированная история
-          датчика, цели, расписания и журнал уведомлений.
+          Все профили, измерения, аптечка и остатки, курсы и отметки, анализы со снимками, импортированная
+          история датчика, цели, расписания и журнал уведомлений.
         </p>
         <p>
-          Оформление, выбранный профиль, разрешения на уведомления и подключение к приборам настраиваются отдельно.
-          Обмен работает при открытом дневнике и возобновляется при возвращении.
+          Оформление, выбранный профиль, разрешения на уведомления и подключение к приборам настраиваются
+          отдельно. Браузер сверяет данные, пока дневник открыт. В приложении Android можно отдельно включить
+          обмен в фоне.
         </p>
         <p>
-          Подключайте только свои устройства. Храните отдельную резервную копию. При потере обоих устройств ключ
-          расшифровки восстановить нельзя.
+          Подключайте только свои устройства. Храните отдельную резервную копию. При потере обоих устройств
+          ключ расшифровки восстановить нельзя.
         </p>
       </details>
     </section>

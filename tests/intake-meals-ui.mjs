@@ -5,6 +5,13 @@ import assert from 'node:assert/strict'
 import {FROZEN,seed,settleAny,settle,go} from '../tools/visual.mjs'
 const out=process.env.EVIDENCE_DIR??'reviews/evidence/intake-meals';mkdirSync(out,{recursive:true})
 const source=`import React from 'react';import {RegimenForm} from './src/ui/RegimenForm';import {createRoot} from 'react-dom/client';import App from './src/App';import {installPlatform} from './src/platform/ports';import {webPlatform} from './src/platform/web';
+import {notificationKey} from './tests/reminder-fixture'
+import {saveSettings,loadSettings} from './src/db/store'
+window.takeFromNotification=async()=>{
+  await saveSettings({...await loadSettings(),remindersOn:true})
+  const day=new Date().setHours(0,0,0,0)
+  window.action({kind:'taken',day,slot:'08:00',person:'p1',doseKey:await notificationKey(day,'p1')})
+}
 window.queue=[];window.sound=null;window.action=null;window.putAtomic=(regimen,medicine)=>webPlatform.storage.putIntake(regimen,medicine);installPlatform({...webPlatform,reminders:{...webPlatform.reminders,isSupported:()=>true,onAction:(fn)=>{window.action=fn;return ()=>{}},permission:async()=>'granted',requestPermission:async()=>'granted',exactTiming:async()=>true,health:async()=>({scheduled:10,until:Date.now()+86400000}),isQuietModeOn:async()=>false,isBatteryRestricted:async()=>false,schedule:async(items,sound)=>{window.queue=items;window.sound=sound},cancelAll:async()=>{window.queue=[]}}});const root=createRoot(document.getElementById('root'));root.render(<App/>);window.form=(mode)=>{window.saved=null;root.render(<div className="app"><section className="card"><RegimenForm key={mode} regimen={{id:'test',medicineId:'box',person:'p1',times:['08:00'],perTime:1,since:Date.now(),meal:'before',mealMinutes:0}} medicines={[{id:'box',name:'Тест',kind:'tablet',stockUnit:'piece',doseUnit:'piece',left:20,leftAt:Date.now()}]} intakeSlots={[]} people={[{id:'p1',name:'Я',deviceUser:1}]} activePerson='p1' onCancel={()=>{}} onSave={async next=>{window.saved=next}}/></section></div>)};`
 const bundle=(await build({stdin:{contents:source,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,format:'iife',jsx:'automatic',loader:{'.md':'text','.webp':'dataurl'}})).outputFiles[0].text
 const html=`<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${readFileSync('src/app.css','utf8')}</style><div id="root"></div><script>${bundle.replaceAll('</script','<\\/script')}</script></html>`
@@ -41,7 +48,7 @@ try{for(const text of ['normal','xlarge']){
  await beforeRow.getByRole('button',{name:/Напомнить, когда можно есть/}).click();await page.waitForFunction(()=>window.queue.some(r=>r.kind==='timer'&&r.title==='Можно начинать есть'));state=await db(page);settings=state.meta.find(s=>s?.mealTimers);const eat=settings.mealTimers.find(t=>t.regimenId==='before'&&!t.cancelledAt);assert(eat);assert.equal(eat.dueAt-eat.startedAt,20*60000);assert.equal(eat.startedAt,Object.values(state.regimens.find(r=>r.id==='before').intakeState)[0].at);assert.equal(await page.evaluate(()=>window.sound),'kolokolchik');assert.equal(state.medicines.find(m=>m.id==='before').left,19);
  await page.reload();await settle(page);await go(page,{tab:'Приём'});assert.equal((await db(page)).meta.find(s=>s?.mealTimers).mealTimers.filter(t=>t.regimenId==='before'&&!t.cancelledAt).length,1);
  await page.locator('li').filter({has:page.getByText('До',{exact:true})}).getByRole('button',{name:'убрать отметку'}).click();await page.waitForFunction(()=>!window.queue.some(r=>r.body==='До'&&r.kind==='timer'));assert((await db(page)).meta.find(s=>s?.mealTimers).mealTimers.find(t=>t.id===eat.id).cancelledAt);
- await page.evaluate(()=>window.action({kind:'taken',day:new Date().setHours(0,0,0,0),slot:'08:00',person:'p1'}));
+ await page.evaluate(()=>window.takeFromNotification());
  await page.waitForFunction(()=>window.queue.some(r=>r.kind==='timer'&&r.body==='До'));
  const fromNotification=(await db(page)).meta.find(s=>s?.mealTimers).mealTimers.filter(t=>t.regimenId==='before'&&!t.cancelledAt);assert.equal(fromNotification.length,1);
  // The native group action also marked the other 08:00 courses; reset after dose for timer test.

@@ -12,7 +12,24 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BackupFile.class);
         registerPlugin(Updater.class);
         registerPlugin(OnlineBackground.class);
+        registerPlugin(AccountSyncJobs.class);
+        AccountJobService.visible(this);
         super.onCreate(savedInstanceState);
+    }
+
+    @Override public void onStart() {
+        AccountJobService.visible(this);
+        super.onStart();
+    }
+
+    @Override public void onStop() {
+        super.onStop();
+        AccountJobService.hidden(this);
+    }
+
+    @Override public void onDestroy() {
+        AccountJobService.hidden(this);
+        super.onDestroy();
     }
 
     @Override

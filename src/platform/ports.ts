@@ -116,6 +116,16 @@ export interface BluetoothPort {
 
 // ── хранилище ──────────────────────────────────────────────────────────────
 
+export interface LabDeletion {
+  expected: LabTest
+  photoIds: readonly string[]
+}
+
+export type ProfileMerge = { loser: string; winner: string } & (
+  | { dropMeasurements?: false; expectedMeasurements?: never }
+  | { dropMeasurements: true; expectedMeasurements: readonly Measurement[] }
+)
+
 export interface StoragePort {
   /** Read-only. A reviewed import repeats this comparison in the write transaction. */
   previewCgmHistory(person: string, history: CgmHistory): Promise<CgmImportPreview>
@@ -180,13 +190,13 @@ export interface StoragePort {
   restoreMeasurement(item: Measurement): Promise<void>
   /** Анализы: что сдают и что получилось. */
   allLabs(): Promise<LabTest[]>
-  putLab(item: LabTest, stamp?: boolean, requireWrite?: boolean): Promise<void>
-  deleteLab(id: string): Promise<void>
+  /** null expects a new record. Imports omit the comparison. */
+  putLab(item: LabTest, stamp?: boolean, requireWrite?: boolean, expected?: LabTest | null): Promise<void>
+  deleteLab(id: string, reviewed?: LabDeletion): Promise<void>
   /**
    * Снимки бланков. Отдельно от анализов: список читается часто, снимки редко.
    *
-   * Удаления здесь без надгробий — снимок не уезжает ни в копию, ни в обмен,
-   * возвращаться ему неоткуда.
+   * Для обмена аккаунта удаление определяется относительно последней общей версии.
    */
   labPhotos(labId: string): Promise<LabPhoto[]>
   putLabPhoto(item: LabPhoto): Promise<void>
@@ -202,7 +212,7 @@ export interface StoragePort {
   /** Check owned data and remove an empty profile in one write transaction. */
   deletePerson(person: string, fallback: Settings): Promise<Settings>
   /** Resolve ownership from current records and commit the identity change atomically. */
-  mergePeopleData(change: { loser: string; winner: string; dropMeasurements?: boolean }, fallback: Settings): Promise<Settings>
+  mergePeopleData(change: ProfileMerge, fallback: Settings): Promise<Settings>
 
   allMedicines(): Promise<Medicine[]>
   saveMedicineEdit(item: Medicine, expected?: Medicine): Promise<{ box: Medicine; linked: Regimen[] }>

@@ -11,6 +11,7 @@ import {
   type BackupWarning,
 } from '../logic/backup'
 import { diarySignature } from '../logic/merge'
+import { useAutoPause } from './useAutoPause'
 
 /**
  * Состояние сохранности дневника и всё, что с ним можно сделать.
@@ -22,6 +23,8 @@ import { diarySignature } from '../logic/merge'
  */
 
 export interface BackupStatus {
+  autoPaused: boolean
+  resumeAuto: () => Promise<void>
   /** Умеет ли платформа писать копии сама. */
   supported: boolean
   /** Имя файла для копий, если он выбран. */
@@ -117,7 +120,9 @@ export function useBackup(
   settings: Settings,
   onSettings: (next: Settings) => void,
   ready: boolean,
+  accountActive = false,
 ): BackupStatus {
+  const { paused: autoPaused, allowed, resume } = useAutoPause('backup', accountActive)
   const [target, setTarget] = useState<string | null>(null)
   const [durable, setDurable] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
@@ -260,7 +265,7 @@ export function useBackup(
 
   // Автоматическая копия: пишем, как только дневник разошёлся с файлом.
   useEffect(() => {
-    if (!ready || !target || tombstones === null) return
+    if (!ready || !target || tombstones === null || autoPaused) return
     const captured = latest.current
     const { settings: current } = captured
     const total = captured.measurements.length + captured.medicines.length + captured.regimens.length + captured.labs.length
@@ -287,6 +292,7 @@ export function useBackup(
       // незаконченная настройка, и о ней экран говорит своими словами. Замок
       // при этом не запоминаем: в файле по-прежнему прежнее содержимое.
       if (содержимое === null || cancelled) return
+      if (!await allowed() || cancelled) return
       const result = await backupTarget.write(содержимое.content)
       if (cancelled) return
       if (result === 'ok') {
@@ -309,11 +315,21 @@ export function useBackup(
     return () => {
       cancelled = true
     }
-  }, [ready, target, signature, settings.backupLastSignature, settings.backupLastAt, lock, markDone, envelope, tombstones])
+  }, [ready, target, signature, settings.backupLastSignature, settings.backupLastAt, lock, markDone, envelope, tombstones, autoPaused, allowed])
+
+  const resumeAuto = useCallback(async () => {
+    // Ручное сохранение во время паузы могло обновить счётчик копий, хотя
+    // прежний автоматический файл с тех пор ни разу не перезаписывался.
+    force.current = true
+    try {
+      if (await resume()) setFailed(false)
+    } catch { setFailed(true) }
+  }, [resume])
 
   const readTarget = useCallback(() => backupTarget.read(), [])
 
   const chooseTarget = useCallback(async () => {
+    if (accountActive) return
     setBusy(true)
     try {
       const name = await backupTarget.choose(backupFilename(Date.now(), latest.current.settings.people.find((p) => p.id === latest.current.settings.activePerson)?.name))
@@ -325,11 +341,12 @@ export function useBackup(
         // так и останется пустым под надписью «сохраняется само».
         writtenLock.current = null
         force.current = true
+        if (autoPaused && !target) await resume().catch(() => setFailed(true))
       }
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [accountActive, autoPaused, target, resume])
 
   const forgetTarget = useCallback(async () => {
     await backupTarget.forget()
@@ -379,6 +396,8 @@ export function useBackup(
   }, [markDone, envelope])
 
   return {
+    autoPaused: accountActive || (target !== null && autoPaused),
+    resumeAuto,
     supported,
     target,
     durable,

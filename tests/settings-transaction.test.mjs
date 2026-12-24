@@ -38,6 +38,10 @@ export async function run() {
   const survivor = await platform().storage.deletePerson('a', after)
   await assert.rejects(saveSettingsChange(after, { ...after, activePerson: 'a' }), conflict)
   assert.deepEqual(await loadSettings(), survivor)
+  const stock = { kind: 'stock', id: 'm', title: 'Остаток', body: 'Тест', at: 100 }
+  const done = await saveSettingsChange(survivor, { ...survivor, notificationHistory: [{ ...stock, readAt: 101 }] })
+  assert.deepEqual(await saveSettingsChange(survivor, { ...survivor, notificationHistory: [{ ...stock, at: 110 }] }), done)
+  await assert.rejects(saveSettingsChange(survivor, { ...survivor, notificationHistory: [{ ...stock, body: 'Другой' }] }), conflict)
   console.log('  ok   concurrent settings, independent patches, deleted timer, roster conflict and removed owner')
   return 0
 }

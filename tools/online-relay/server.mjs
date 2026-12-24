@@ -1,12 +1,13 @@
 /**
- * Single-process relay for a private installation. No database or request
- * logging. Only the latest opaque snapshot is retained in process memory.
+ * Single-process relay for a private installation. No request logging.
+ * v1 is ephemeral. Optional v2 stores encrypted chunks in a separate database.
  * Bind to loopback and terminate TLS at the user's own reverse proxy.
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
+import { accountActions, createAccounts } from './accounts.mjs'
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/
 const MAX_BYTES = 512 * 1024
@@ -54,7 +55,7 @@ function bounded(value, max) {
 }
 
 export function createRelay({
-  setupHash,
+  setupHash, accountDb,
   origins = [
     'https://localhost', 'http://localhost:5199', 'http://127.0.0.1:5199',
     'https://localhost:5199', 'https://127.0.0.1:5199',
@@ -74,10 +75,14 @@ export function createRelay({
   bounded(snapshotMs, 75_000)
   bounded(requestsPerMinute, 10_000)
   const channels = new Map()
+  const accounts = accountDb ? createAccounts({
+    accountDb, maxWaiters, pollMs, inviteMs, verifier, token, digest, respond,
+  }) : null
   let windowStart = Date.now()
   let requests = 0
   let revocations = 0
   let uploads = 0
+  let downloads = 0
 
   // Forget ciphertext independently of the session. Keep the revision so a
   // delayed write cannot become current after the last snapshot expires.
@@ -129,7 +134,10 @@ export function createRelay({
     }
     if (req.url === '/v1/healthz' && req.method === 'GET')
       return respond(res, 200, { version: 1, protected: !!verifier })
-    if (!ACTIONS.has(req.url)) return respond(res, 404)
+    if (accounts && req.url === '/v2/healthz' && req.method === 'GET')
+      return respond(res, 200, { version: 2, protected: !!verifier })
+    const accountRoute = accounts && accountActions.has(req.url)
+    if (!accountRoute && !ACTIONS.has(req.url)) return respond(res, 404)
     if (req.method === 'OPTIONS') {
       res.setHeader('Access-Control-Allow-Methods', 'POST')
       res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type')
@@ -145,20 +153,35 @@ export function createRelay({
     const action = req.url.slice(4)
     // Keep an independent budget for the owner's stop action even when
     // ordinary requests exhaust the minute's allowance.
-    if (action === 'revoke' ? ++revocations > 120 : ++requests > requestsPerMinute) throw 429
+    const stopping = action === 'revoke' || action === 'leave'
+    if (stopping ? ++revocations > 120 : ++requests > requestsPerMinute) throw 429
     const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
     if (!token(bearer)) return respond(res, 401)
     const credential = digest(bearer)
-    const upload = action === 'publish'
+    const upload = action === 'publish' || action === 'put'
     if (upload && uploads >= 4) throw 429
     if (upload) uploads++
     let body
     try {
-      body = await json(req, upload ? MAX_ENCODED + 512 : 512)
+      const max = accountRoute && (action === 'commit' || action === 'missing') ? 50 * 1024 : 512
+      body = await json(req, upload ? MAX_ENCODED + 512 : max)
     } finally {
       if (upload) uploads--
     }
     if (res.destroyed) return
+    // Keep responses currently queued to slow clients bounded as well.
+    if (accountRoute && action === 'get') {
+      if (downloads >= 4) throw 429
+      downloads++
+      const release = () => {
+        res.off('finish', release)
+        res.off('close', release)
+        downloads--
+      }
+      res.once('finish', release)
+      res.once('close', release)
+    }
+    if (accountRoute) return accounts.handle(action, body, credential, res)
     const { id } = body
     const now = Date.now()
     const channel = channels.get(id)
@@ -240,6 +263,7 @@ export function createRelay({
   server.maxConnections = 256
   server.on('close', () => {
     for (const channel of channels.values()) close(channel)
+    accounts?.close()
   })
   return server
 }
@@ -253,7 +277,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const setupHash = path ? readFileSync(path, 'utf8').trim() : undefined
   const inherited = process.env.LISTEN_PID === String(process.pid) && process.env.LISTEN_FDS === '1'
   if (inherited && !setupHash) throw new Error('Socket activation requires a verifier.')
-  const server = createRelay({ origins, setupHash, maxChannels: setupHash ? 8 : 32 })
+  const accountDb = process.env.ONLINE_ACCOUNT_DATABASE
+  if (accountDb && (!setupHash || !accountDb.startsWith('/'))) throw Error('Use an absolute path for the protected account database.')
+  const server = createRelay({ origins, setupHash, accountDb, maxChannels: setupHash ? 8 : 32 })
   if (inherited) server.listen({ fd: 3 })
   else server.listen(port, '127.0.0.1', () => {
     console.log('Private diary relay listening on 127.0.0.1:' + port)

@@ -27,6 +27,7 @@ export function BackupScreen({
   measurements,
   onRestore,
   onClearAll,
+  accountActive,
   backup,
   familyPhones = 0,
   familyCloud = false,
@@ -37,6 +38,7 @@ export function BackupScreen({
   measurements: Measurement[]
   onRestore: (incoming: ImportResult) => Promise<{ added: number; medicines: number; settingsRestored: boolean }>
   onClearAll: () => Promise<void>
+  accountActive?: boolean
   backup: BackupStatus
   /** Сколько телефонов семьи читают копию — пароль их отрежет. */
   familyPhones?: number
@@ -118,6 +120,13 @@ export function BackupScreen({
     <div className="stack">
       <BackBar onBack={onBack} />
 
+      {backup.autoPaused && backup.target && <div className="card stack">
+        <p>Автокопии приостановлены. Вы можете сохранить копию вручную.</p>
+        {accountActive ? <p>Возобновить автокопии можно после отключения аккаунта.</p> : <>
+          <p>После возобновления в прежний файл попадут записи всех профилей, в том числе с другого устройства.</p>
+          <button className="btn" onClick={() => void backup.resumeAuto()}>Возобновить автокопии</button>
+        </>}
+      </div>}
       <DataSafety familyPhones={familyPhones} familyCloud={familyCloud}
         status={backup}
         encrypt={settings.backupEncrypt}
@@ -227,7 +236,7 @@ export function BackupScreen({
         <p className="muted" style={{ marginTop: 0 }}>
           Архив датчика, аптечка и расписание приёма останутся. Восстановить удалённое можно будет только из копии.
         </p>
-        {confirmClear ? (
+        {accountActive ? <p>Пока включена синхронизация, удаляйте измерения по одному. Для очистки только этого устройства сначала отключите обмен в разделе «Связь с компьютером».</p> : confirmClear ? (
           <Banner tone="critical">
             <b>Удалить все {measurements.length} измерений? Вернуть их можно будет только из копии.</b>
             <div className="row" style={{ marginTop: 'var(--space-3)' }}>
@@ -239,7 +248,12 @@ export function BackupScreen({
               <button
                 className="btn btn--danger"
                 onClick={async () => {
-                  await onClearAll()
+                  try { await onClearAll() }
+                  catch {
+                    setConfirmClear(false)
+                    setMessage({ tone: 'critical', text: 'Не удалось очистить измерения. Проверьте подключение к аккаунту.' })
+                    return
+                  }
                   setConfirmClear(false)
                   setMessage({ tone: 'good', text: 'Разовые измерения удалены. Архив датчика сохранён.' })
                 }}

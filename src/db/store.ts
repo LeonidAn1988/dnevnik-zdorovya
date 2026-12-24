@@ -9,7 +9,7 @@
 import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, Tombstone } from '../types'
 import { firstPerson, ProfileChangedError } from '../logic/people'
 import type { IntakeWrite, RegimenWrite } from '../logic/regimen'
-import { platform } from '../platform/ports'
+import { platform, type LabDeletion, type ProfileMerge } from '../platform/ports'
 import { DEFAULT_PAIRING_KEY } from '../ble/protocol'
 import { normalizeInterfaceStyle } from '../logic/appearance'
 
@@ -180,6 +180,18 @@ export async function saveSettingsChange(before: Settings, proposed: Settings, e
     for (const key of changes) {
       if (key !== 'activePerson' && !sameSetting(current[key], before[key]) &&
           !sameSetting(current[key], proposed[key])) {
+        // Two tabs may generate the very same stock alert a few milliseconds
+        // apart. Keep its first committed timestamp and any read receipt.
+        if (key === 'notificationHistory' && current.notificationHistory && proposed.notificationHistory) {
+          const prior = new Map(current.notificationHistory.map(entry => [entry.id, entry]))
+          const incoming = proposed.notificationHistory
+          if (prior.size === incoming.length && incoming.every(entry => {
+            const saved = prior.get(entry.id)
+            return saved && saved.kind === entry.kind && saved.title === entry.title && saved.body === entry.body &&
+              saved.person === entry.person && (entry.kind === 'stock' || saved.at === entry.at) &&
+              (entry.readAt === undefined || entry.readAt === saved.readAt)
+          })) continue
+        }
         throw new ProfileChangedError('Настройки изменились в другой вкладке. Проверьте их и повторите правку.')
       }
       if (Object.hasOwn(proposed, key)) Object.assign(current, { [key]: proposed[key] })
@@ -269,12 +281,12 @@ export function getAllLabs(): Promise<LabTest[]> {
   return platform().storage.allLabs()
 }
 
-export function putLab(item: LabTest, stamp = true, requireWrite = false): Promise<void> {
-  return platform().storage.putLab(item, stamp, requireWrite)
+export function putLab(item: LabTest, stamp = true, requireWrite = false, expected?: LabTest | null): Promise<void> {
+  return platform().storage.putLab(item, stamp, requireWrite, expected)
 }
 
-export function deleteLab(id: string): Promise<void> {
-  return platform().storage.deleteLab(id)
+export function deleteLab(id: string, reviewed?: LabDeletion): Promise<void> {
+  return platform().storage.deleteLab(id, reviewed)
 }
 
 export function getLabPhotos(labId: string): Promise<LabPhoto[]> {
@@ -322,6 +334,6 @@ export const backupTarget = {
   forget: () => platform().backup.forget(),
 }
 
-export function mergePeopleData(change: { loser: string; winner: string; dropMeasurements?: boolean }, fallback: Settings): Promise<Settings> {
+export function mergePeopleData(change: ProfileMerge, fallback: Settings): Promise<Settings> {
   return platform().storage.mergePeopleData(change, fallback)
 }

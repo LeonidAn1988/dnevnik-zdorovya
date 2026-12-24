@@ -264,7 +264,7 @@ export function OnlinePanel({ online, name }: { online: Online; name: string }) 
   const validCode = status.code && status.expiresAt && status.expiresAt > now
   return (
     <section className="card stack online-panel no-print" aria-label="Связь с компьютером">
-      <h2>{!link ? 'Связь с компьютером' : writer ? 'Доступ к показаниям' : 'Показания с телефона'}</h2>
+      <h2>{!link ? 'Временный просмотр за сутки' : writer ? 'Доступ к показаниям' : 'Показания с телефона'}</h2>
       {status.message && <p role="status">{status.message}</p>}
       {!link ? (
         <Setup online={online} name={name} />
@@ -404,7 +404,7 @@ export function OnlinePanel({ online, name }: { online: Online; name: string }) 
         </p>
       </details>
       <p className="muted">
-        Из файлов передаётся только архив Juggluco. Таблицы с ручным выбором столбцов остаются на устройстве.
+        Во временном просмотре виден только архив Juggluco. Таблицы с ручным выбором столбцов сюда не попадают.
         Оповещения датчика показывает его приложение.
       </p>
     </section>

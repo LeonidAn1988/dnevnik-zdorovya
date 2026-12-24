@@ -1,3 +1,5 @@
+import { useAccount } from './account/useAccount'
+import { AccountPanel } from './ui/AccountPanel'
 import { useDiarySettings, loadDiarySettings } from './ui/useDiarySettings'
 import { invalidateOnlineIdentity, useOnline } from './online/useOnline'
 import { OnlinePanel, OnlineSummary } from './ui/OnlinePanel'
@@ -837,27 +839,34 @@ export default function App() {
   )
 
   const handleSaveLab = useCallback(
-    async (item: LabTest) => {
+    async (item: LabTest, expected: LabTest | null) => {
       try {
         // Дату, посчитанную от конца курса, закрепляем в самой записи: иначе
         // после удаления курса заморозка вернёт не её, а то, что стояло в форме.
-        await putLab(withResolvedDue(item, regimensRef.current), true, true)
+        await putLab(withResolvedDue(item, regimensRef.current), true, true, expected)
         setSaveFailed(null)
       } catch (caught) {
-        setSaveFailed(caught instanceof Error ? caught.message : String(caught))
+        // Keep the draft and let the editor compare it with the latest lab.
+        await refreshMedicines().catch(() => undefined)
         throw caught
       }
-      await refreshMedicines()
+      // A failure to refresh after a committed result must not invite a second insert.
+      await refreshMedicines().catch(() => setSaveFailed('refresh-after-save'))
     },
     [refreshMedicines],
   )
 
   const handleDeleteLab = useCallback(
-    async (id: string) => {
-      // Снимки уходят вместе с анализом: иначе на телефоне остаются мегабайты,
-      // до которых из приложения больше не добраться.
-      await deleteLab(id)
-      await refreshMedicines()
+    async (expected: LabTest, photoIds: readonly string[]) => {
+      try {
+        await deleteLab(expected.id, { expected, photoIds })
+        setSaveFailed(null)
+      } catch (caught) {
+        await refreshMedicines().catch(() => undefined)
+        window.dispatchEvent(new Event('diary-photos-changed'))
+        throw caught
+      }
+      await refreshMedicines().catch(() => setSaveFailed('refresh-after-save'))
     },
     [refreshMedicines],
   )
@@ -1051,7 +1060,27 @@ export default function App() {
     [updateSettings],
   )
 
-  const backup = useBackup(measurements, medicines, regimens, labs, settings, updateSettings, ready)
+  const applyAccount = useCallback(async () => {
+    const before = settingsRef.current
+    const [readings, pills, courses, results, shared] = await Promise.all([
+      getAllMeasurements(), getAllMedicines(), getAllRegimens(), getAllLabs(), loadSettings(),
+    ])
+    const roster = (s: SettingsData) => s.people.map(p => p.id).sort().join('|')
+    if (roster(before) !== roster(shared)) {
+      invalidateOnlineIdentity()
+      setIdentityRevision(value => value + 1)
+      setCabinetPerson(null)
+    }
+    setMeasurements(readings)
+    setMedicines(pills)
+    setRegimens(courses)
+    setLabs(results)
+    setSettings(prev => prev === before ? shared : prev)
+    window.dispatchEvent(new Event('diary-cgm-changed'))
+    window.dispatchEvent(new Event('diary-photos-changed'))
+  }, [setSettings, settingsRef])
+  const account = useAccount(ready && !showOnboarding, applyAccount)
+  const backup = useBackup(measurements, medicines, regimens, labs, settings, updateSettings, ready, account.status.connected)
 
   /*
    * Обновление без магазина.
@@ -1071,6 +1100,7 @@ export default function App() {
    */
   const family = useFamilySync({
     ready,
+    accountActive: account.status.connected,
     settings,
     onSettings: updateSettings,
     /*
@@ -1127,17 +1157,22 @@ export default function App() {
    * текущее, — иначе повтор в 8:45 записался бы отдельным приёмом.
    */
   /** Объединить двух людей по состоянию базы на момент транзакции. */
-  const handleMergePeople = useCallback(async (loser: string, winner: string, dropMeasurements = false) => {
+  const handleMergePeople = useCallback(async (loser: string, winner: string, reviewed?: readonly Measurement[]) => {
     // Сотни записей меняют владельца и получают свежую отметку правки: на
     // медленном телефоне это заметная пауза, и молчать про неё нельзя.
     setСлияние(true)
     try {
       invalidateOnlineIdentity()
       setIdentityRevision(value => value + 1)
-      const nextSettings = await mergePeopleData({ loser, winner, dropMeasurements }, settingsRef.current)
+      const nextSettings = await mergePeopleData(reviewed
+        ? { loser, winner, dropMeasurements: true, expectedMeasurements: reviewed }
+        : { loser, winner }, settingsRef.current)
       setSettings(nextSettings)
       try { await refresh(); await refreshMedicines() }
       catch { setFamilyMergeNotice('Объединение сохранено, но не удалось обновить экран. Закройте и снова откройте приложение.') }
+    } catch (error) {
+      if (error instanceof ProfileChangedError) await refresh().catch(() => undefined)
+      throw error
     } finally {
       setСлияние(false)
     }
@@ -1794,6 +1829,12 @@ export default function App() {
           длинных карточек и работает даже при выключенном «Обзоре». */}
       {stack.length === 1 && TABS.some(item => item.key === tab) && <UpdateNudge состояние={обновление} />}
       {saveBanner}
+      {account.status.connected && (account.status.review || account.status.error) &&
+        stack.length === 1 && tab === visibleTabs[0].key &&
+        <button type="button" className="online-summary no-print" onClick={() => openSettingsPage('online')}>
+          <strong>{account.status.review ? 'Проверьте изменения дневника' : 'Обмен приостановлен'}</strong>
+          {account.status.error || 'Откройте настройки синхронизации, чтобы продолжить.'}
+        </button>}
       {online.link && stack.length === 1 && tab === visibleTabs[0].key &&
         <OnlineSummary online={online} open={() => openSettingsPage('online')} />}
       {familyMergeNotice && <div className="card" role="alert">{familyMergeNotice}</div>}
@@ -1883,7 +1924,7 @@ export default function App() {
             measurements={measurements}
             medicines={regimens}
             activePerson={settings.activePerson}
-            enabled={family.sources.length > 0 || family.cloud.connected}
+            enabled={!family.paused && (family.sources.length > 0 || family.cloud.connected)}
             onPick={selectDiaryPerson}
           />
 
@@ -2147,7 +2188,7 @@ export default function App() {
           {settings.sections.bp && <LatestAlert latest={latestBp} />}
           {settings.sections.cabinet && <ShortageCard stock={myStock} onOpen={() => { setCabinetPerson(person.id); setTab('cabinet') }} onPick={открытьКоробку} />}
           <SilenceCard people={settings.people} measurements={measurements} medicines={regimens}
-            activePerson={settings.activePerson} enabled={family.sources.length > 0 || family.cloud.connected}
+            activePerson={settings.activePerson} enabled={!family.paused && (family.sources.length > 0 || family.cloud.connected)}
             onPick={selectDiaryPerson} />
           {!nudgeHidden.backup && <BackupNudge status={backup} onOpenSettings={() => openSettingsPage('backup')}
             onDismiss={() => snoozeNudge('backup')} />}
@@ -2202,7 +2243,7 @@ export default function App() {
             </div>
             <ShortageCard stock={myStock} onOpen={() => { setCabinetPerson(person?.id ?? null); setTab('cabinet') }} onPick={открытьКоробку} />
             <SilenceCard people={settings.people} measurements={measurements} medicines={regimens}
-              activePerson={settings.activePerson} enabled={family.sources.length > 0 || family.cloud.connected}
+              activePerson={settings.activePerson} enabled={!family.paused && (family.sources.length > 0 || family.cloud.connected)}
               onPick={selectDiaryPerson} />
             {!nudgeHidden.backup && <BackupNudge status={backup} onOpenSettings={() =>
               setStack(current => [...current, { kind: 'sub', sub: 'settings' }, { kind: 'sub', sub: 'backup' }])}
@@ -2379,7 +2420,12 @@ export default function App() {
         <div ref={settingsRegion} tabIndex={-1} role="region"
           aria-label={открытыйЧеловек ? distinctName(settings.people, settings.people.find(p => p.id === открытыйЧеловек)) : подэкранНастроек ? SUBSCREEN_TITLE[подэкранНастроек] : 'Настройки'}>
         <Settings
-          online={<OnlinePanel key={person?.id} online={online} name={profileName} />}
+          online={<>
+            <AccountPanel account={account} autoBackup={!!backup.target}
+              familyConnected={family.cloud.connected || family.sources.length > 0} />
+            <OnlinePanel key={person?.id} online={online} name={profileName} />
+          </>}
+          accountActive={account.status.connected}
           onlineActive={!!online.link && !online.link.closing}
           settings={settings}
           attention={внимание}

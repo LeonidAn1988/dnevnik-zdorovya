@@ -23,6 +23,7 @@ import {
   newPersonId,
   newSlotId,
   personDeletionBlockers,
+  ProfileChangedError,
   readingOwnerId,
   regimensOfPerson,
   setIntakeSlots,
@@ -105,11 +106,11 @@ export function PersonScreen({
   /**
    * Объединить: курсы, анализы и лишний человек уходят к выжившему.
    *
-   * `dropMeasurements` — стереть измерения проигравшего вместо переноса.
+   * `reviewed` — стереть только подтверждённые измерения вместо переноса.
    * Нужно, когда прибор давали проверить и замеры легли на лишнего человека:
    * переносить их к себе значит испортить свою историю чужими числами.
    */
-  onMerge: (loser: string, winner: string, dropMeasurements?: boolean) => Promise<void>
+  onMerge: (loser: string, winner: string, reviewed?: readonly Measurement[]) => Promise<void>
   /** Проверить хранилище и удалить только пустой профиль. */
   onDelete: (who: string) => Promise<void>
   onBack: () => void
@@ -117,8 +118,11 @@ export function PersonScreen({
   const [удаляем, setУдаляем] = useState(false)
   /** Стереть записи проигравшего вместо переноса. По умолчанию — переносим. */
   const [стеретьЗаписи, setСтеретьЗаписи] = useState(false)
-  /** С кем объединяем. Пусто — выбор ещё не сделан. */
-  const [сливаемС, setСливаемС] = useState<string | null>(null)
+  // Capture both candidates when opening the preview. Neither a sync rerender
+  // nor a change of winner may silently expand the confirmed deletion set.
+  const [preview, setPreview] = useState<{
+    self: string; other: string; rows: Map<string, Measurement[]>
+  } | null>(null)
   /** Кто остаётся главным. */
   const [главный, setГлавный] = useState<string>(person.id)
   const [занято, setЗанято] = useState(false)
@@ -140,9 +144,12 @@ export function PersonScreen({
   const курсовУ = (id: string) => regimensOfPerson(regimens, id).length
   const анализовУ = (id: string) => labs.filter((t) => t.owner === id).length
   const другие = people.filter((p) => p.id !== person.id)
+  const сливаемС = preview?.self === person.id && другие.some(p => p.id === preview.other) ? preview.other : null
   const второй = сливаемС ? people.find((p) => p.id === сливаемС) : null
   const проигравший = второй && (главный === person.id ? второй : person)
   const выживший = второй && (главный === person.id ? person : второй)
+  const reviewed = проигравший ? preview?.rows.get(проигравший.id) : undefined
+  const stale = стеретьЗаписи && проигравший && reviewed?.length !== записейУ(проигравший.id)
   const имя = (p: Person | null | undefined) => distinctName(people, p, id => tallyOf(people, measurements, regimens, labs, id))
 
   /**
@@ -322,7 +329,13 @@ export function PersonScreen({
                     title={имя(p)}
                     value={`${записейУ(p.id)} ${plural(записейУ(p.id), 'измерение', 'измерения', 'измерений')}, ${курсовУ(p.id)} ${plural(курсовУ(p.id), 'курс приёма', 'курса приёма', 'курсов приёма')}`}
                     onOpen={() => {
-                      setСливаемС(p.id)
+                      const rows = new Map<string, Measurement[]>()
+                      for (const owner of [person, p]) {
+                        rows.set(owner.id, measurements.filter(m => readingOwnerId(people, m) === owner.id).map(m => ({ ...m })))
+                      }
+                      setPreview({ self: person.id, other: p.id, rows })
+                      setСтеретьЗаписи(false)
+                      setОшибкаСлияния(null)
                       setГлавный(весомее(p, person).id)
                     }}
                   />
@@ -336,7 +349,10 @@ export function PersonScreen({
               </div>
               <div className="segmented segmented--fill segmented--chips" role="group" aria-label="Кто остаётся">
                 {[person, второй!].map((p) => (
-                  <button key={p.id} type="button" aria-pressed={главный === p.id} onClick={() => setГлавный(p.id)}>
+                  <button key={p.id} type="button" aria-pressed={главный === p.id} disabled={занято} onClick={() => {
+                    if (главный !== p.id) setСтеретьЗаписи(false)
+                    setГлавный(p.id)
+                  }}>
                     {имя(p)}
                   </button>
                 ))}
@@ -418,7 +434,7 @@ export function PersonScreen({
                 <button
                   className="btn"
                   onClick={() => {
-                    setСливаемС(null)
+                    setPreview(null)
                     // Опасный выбор не должен пережить «Отмену»: следующий
                     // заход в объединение начинается с безопасного переноса.
                     setСтеретьЗаписи(false)
@@ -429,15 +445,18 @@ export function PersonScreen({
                 </button>
                 <button
                   className="btn btn--primary"
-                  disabled={занято}
+                  disabled={занято || !!stale}
                   onClick={async () => {
                     setЗанято(true)
                     setОшибкаСлияния(null)
                     try {
-                      await onMerge(проигравший!.id, выживший!.id, стеретьЗаписи)
+                      if (стеретьЗаписи && !reviewed) throw new ProfileChangedError()
+                      await onMerge(проигравший!.id, выживший!.id, стеретьЗаписи ? reviewed : undefined)
                       onBack()
-                    } catch {
-                      setОшибкаСлияния('Не удалось сохранить объединение. Люди и записи не изменены. Повторите попытку.')
+                    } catch (error) {
+                      setОшибкаСлияния(error instanceof ProfileChangedError
+                        ? error.message
+                        : 'Не удалось сохранить объединение. Люди и записи не изменены. Повторите попытку.')
                     } finally {
                       setЗанято(false)
                     }
@@ -446,7 +465,8 @@ export function PersonScreen({
                   {занято ? 'Объединяю…' : `Объединить в ${имя(выживший)}`}
                 </button>
               </div>
-              {ошибкаСлияния && <div role="alert">{ошибкаСлияния}</div>}
+              {stale ? <div role="alert">Измерения изменились. Нажмите «Отмена» и заново выберите человека.</div>
+                : ошибкаСлияния && <div role="alert">{ошибкаСлияния}</div>}
             </>
           )}
           </details>

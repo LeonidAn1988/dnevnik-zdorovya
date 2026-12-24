@@ -409,6 +409,7 @@ export function Settings({
   family,
   online,
   onlineActive,
+  accountActive,
   screen,
   person,
   onOpen,
@@ -441,6 +442,7 @@ export function Settings({
   family: FamilySyncStatus
   online?: ReactNode
   onlineActive?: boolean
+  accountActive?: boolean
   /**
    * Какой подэкран открыт. Приходит снаружи, из стека экранов приложения: на
    * подэкран ведут и глубокие ссылки с «Обзора», где эти настройки ещё не
@@ -453,7 +455,7 @@ export function Settings({
   /** Запустить гайд-курс: подсветка идёт поверх всего приложения, не здесь. */
   onStartTour: (key: string) => void
   /** Объединить двух людей: записи переписываются в хранилище, не здесь. */
-  onMerge: (loser: string, winner: string, dropMeasurements?: boolean) => Promise<void>
+  onMerge: (loser: string, winner: string, reviewed?: readonly Measurement[]) => Promise<void>
   /** Проверить записи и удалить только пустой профиль. */
   onDeletePerson: (who: string) => Promise<void>
   onOpenPerson: (id: string) => void
@@ -531,6 +533,7 @@ export function Settings({
         measurements={measurements}
         onRestore={onRestore}
         onClearAll={onClearAll}
+        accountActive={accountActive}
         backup={backup}
         familyPhones={family.sources.length}
         familyCloud={family.cloud.connected}
@@ -623,11 +626,11 @@ export function Settings({
             onOpen={() => onOpen('backup')}
           />
           {online && <NavRow title={SUBSCREEN_TITLE.online}
-            value={onlineActive ? 'Управление подключением' : 'Показания с телефона за последние сутки'}
+            value={onlineActive || accountActive ? 'Управление подключением' : 'Синхронизация дневника или просмотр за сутки'}
             onOpen={() => onOpen('online')} />}
           <NavRow
             title={SUBSCREEN_TITLE.family}
-            value={describeFamily(family.sources.length, family.supported, backup.target !== null, family.cloud.connected, family.cloud.canRead)}
+            value={family.paused ? 'Автоматический обмен приостановлен' : describeFamily(family.sources.length, family.supported, backup.target !== null, family.cloud.connected, family.cloud.canRead)}
             tour="set-family"
             onOpen={() => onOpen('family')}
           />

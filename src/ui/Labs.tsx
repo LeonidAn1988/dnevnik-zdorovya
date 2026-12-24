@@ -29,7 +29,7 @@ import {
 } from '../logic/labs'
 import { BackBar, Banner, Field } from './bits'
 import { getLabPhotoBytes, getLabPhotos } from '../db/store'
-import { platform } from '../platform/ports'
+import { platform, type LabDeletion } from '../platform/ports'
 import { MAX_LABS_PER_PERSON } from '../logic/reminders'
 import { formatBytes } from './photo'
 import { registerBackLayer } from './backLayers'
@@ -61,6 +61,8 @@ const ПОВТОРЫ = [
 
 function LabForm({
   test,
+  unavailable,
+  photoRevision,
   regimens,
   person,
   now,
@@ -71,17 +73,52 @@ function LabForm({
 }: {
   busy: boolean
   test: LabTest | null
+  unavailable: boolean
+  photoRevision: number
   regimens: Regimen[]
   person: string
   now: number
   onSave: (next: LabTest) => Promise<boolean>
-  onDelete: () => void
+  onDelete: (reviewed: LabDeletion) => Promise<boolean>
   onCancel: () => void
 }) {
   const draft = useFormDraft(test ? 'lab:' + test.id : 'lab:new:' + person, test ?? null)
   const [owner] = draft.field('owner', test?.owner ?? person)
   const [name, setName] = draft.field('name', test?.name ?? '')
-  const [удаляем, setУдаляем] = useState(false)
+  const [deletion, reviewDeletion] = useState<LabDeletion>()
+  const [checking, setChecking] = useState(false)
+  const [deleteError, setDeleteError] = useState<string>()
+  const [photosChanged, setPhotosChanged] = useState(false)
+  const stale = photosChanged || (!!deletion && JSON.stringify(deletion.expected) !== JSON.stringify(test))
+  useEffect(() => {
+    if (!deletion) return
+    let active = true
+    const expected = new Set(deletion.photoIds)
+    const verify = async () => {
+      try {
+        const photos = await getLabPhotos(deletion.expected.id)
+        if (active && (photos.length !== expected.size || photos.some(p => !expected.has(p.id)))) setPhotosChanged(true)
+      } catch { if (active) setPhotosChanged(true) }
+    }
+    void verify()
+    window.addEventListener('diary-photos-changed', verify)
+    return () => {
+      active = false
+      window.removeEventListener('diary-photos-changed', verify)
+    }
+  }, [deletion, photoRevision])
+  const blocked = unavailable || draft.conflict || busy || checking
+  const prepareDeletion = async () => {
+    if (!test || blocked) return
+    setChecking(true)
+    setDeleteError(undefined)
+    try {
+      const photos = await getLabPhotos(test.id)
+      setPhotosChanged(false)
+      reviewDeletion({ expected: test, photoIds: photos.map(photo => photo.id) })
+    } catch { setDeleteError('Не удалось проверить снимки. Удаление отменено.') }
+    finally { setChecking(false) }
+  }
   const [unit, setUnit] = draft.field('unit', test?.unit ?? '')
   const [note, setNote] = draft.field('note', test?.note ?? '')
   const [хочуСрок, setХочуСрок] = draft.field('schedule', !!test?.schedule)
@@ -124,7 +161,7 @@ function LabForm({
           }
         : undefined,
     }
-    if (!draft.conflict) void onSave(next).then(saved => { if (saved) draft.clear() })
+    if (!blocked) void onSave(next).then(saved => { if (saved) draft.clear() })
   }
 
   return (
@@ -214,7 +251,7 @@ function LabForm({
         )}
 
         <div className="row row--stack" style={{ marginTop: 'var(--space-4)' }}>
-          <button className="btn btn--primary" disabled={busy} onClick={сохранить}>
+          <button className="btn btn--primary" disabled={blocked} onClick={сохранить}>
             Сохранить
           </button>
           <button className="btn" onClick={() => { draft.clear(); onCancel() }}>
@@ -222,27 +259,32 @@ function LabForm({
           </button>
         </div>
 
-        {test && !удаляем && (
+        {deleteError && <div role="alert"><Banner tone="warning">{deleteError}</Banner></div>}
+        {test && !deletion && !unavailable && (
           <div className="row" style={{ marginTop: 'var(--space-4)' }}>
-            <button className="btn btn--sm" onClick={() => setУдаляем(true)}>
+            <button className="btn btn--sm" disabled={blocked} onClick={() => void prepareDeletion()}>
               Удалить анализ
             </button>
           </div>
         )}
-        {test && удаляем && (
+        {deletion && !unavailable && (
           <div style={{ marginTop: 'var(--space-3)' }}>
             <Banner tone="warning">
-              <div>
-                Удалить «{test.name}»
-                {test.results.length > 0
-                  ? ` вместе с ${test.results.length === 1 ? 'записанным результатом' : 'записанными результатами'}?`
-                  : '?'}
-              </div>
+              {stale ? <div role="alert">Анализ или снимки изменились. Для удаления проверьте их заново.</div> :
+                <div>
+                  Удалить «{deletion.expected.name}» вместе со всеми результатами и снимками?
+                  <p>Результатов {deletion.expected.results.length} · снимков {deletion.photoIds.length}</p>
+                  Если подключён аккаунт, анализ удалится на обоих устройствах.
+                </div>}
               <div className="row" style={{ marginTop: 'var(--space-2)' }}>
-                <button className="btn btn--sm btn--danger" onClick={onDelete}>
+                <button className="btn btn--sm btn--danger" disabled={blocked || stale} onClick={async () => {
+                  if (blocked || stale) return
+                  if (await onDelete(deletion)) draft.clear()
+                  reviewDeletion(undefined)
+                }}>
                   Удалить
                 </button>
-                <button className="btn btn--sm" onClick={() => setУдаляем(false)}>
+                <button className="btn btn--sm" onClick={() => reviewDeletion(undefined)}>
                   Оставить
                 </button>
               </div>
@@ -256,6 +298,7 @@ function LabForm({
 
 function ResultForm({
   test,
+  unavailable,
   now,
   onSave,
   onCancel,
@@ -263,6 +306,7 @@ function ResultForm({
 }: {
   busy: boolean
   test: LabTest
+  unavailable: boolean
   now: number
   onSave: (next: LabResult) => Promise<boolean>
   onCancel: () => void
@@ -286,7 +330,7 @@ function ResultForm({
       setОшибка('Запишите число или перепишите бланк в заметку — иначе записывать нечего')
       return
     }
-    if (draft.conflict) return
+    if (draft.conflict || unavailable) return
     void onSave({
       id: newResultId(now),
       day: день,
@@ -328,7 +372,7 @@ function ResultForm({
           </div>
         )}
         <div className="row row--stack" style={{ marginTop: 'var(--space-3)' }}>
-          <button className="btn btn--primary" disabled={busy} onClick={сохранить}>
+          <button className="btn btn--primary" disabled={busy || unavailable || draft.conflict} onClick={сохранить}>
             Записать
           </button>
           <button className="btn" onClick={() => { draft.clear(); onCancel() }}>
@@ -343,9 +387,7 @@ function ResultForm({
 /**
  * Снимки бланка у одного анализа.
  *
- * Обещание здесь одно и оно прямое: снимок остаётся на этом телефоне. В копию
- * дневника он не уезжает — копия переписывается при каждой отметке приёма, и
- * двадцать бланков превратили бы её в загрузку сорока мегабайт.
+ * Файл резервной копии не содержит снимков. Аккаунт синхронизирует их отдельно.
  */
 function Photos({
   labId,
@@ -402,7 +444,10 @@ function Photos({
   }, [labId])
 
   useEffect(() => {
-    void перечитать()
+    const refresh = () => { void перечитать() }
+    refresh()
+    window.addEventListener('diary-photos-changed', refresh)
+    return () => window.removeEventListener('diary-photos-changed', refresh)
   }, [перечитать])
 
   // Ссылки на сами картинки заводим и отпускаем вместе со списком: `objectURL`
@@ -492,7 +537,7 @@ function Photos({
       />
       {снимки.length === 0 && (
         <div className="muted" style={{ marginTop: 'var(--space-1)' }}>
-          Снимок останется только на этом телефоне: в копию дневника он не уезжает.
+          Снимок синхронизируется с вашим вторым устройством, если подключён аккаунт. В файл резервной копии он не входит.
           {умеетДелиться && ' Отправить его в чат или в облако можно из самого снимка.'}
         </div>
       )}
@@ -510,12 +555,6 @@ function Photos({
             <button ref={закрытьRef} className="btn" onClick={() => setКрупно(null)}>
               Закрыть
             </button>
-            {/* Единственный способ вынести снимок с телефона. Копия дневника
-                его не забирает и забирать не будет: копия — одна строка, она
-                переписывается при каждой отметке приёма, и два десятка бланков
-                превратили бы «Принял» в загрузку сорока мегабайт. Числа из
-                дневника можно перебить руками, бланк — нельзя, поэтому кнопка
-                стоит здесь, рядом со снимком, а не в настройках копии. */}
             {умеетДелиться && (
               <button className="btn" disabled={отдаём} onClick={() => void поделиться()}>
                 {отдаём ? 'Готовим снимок…' : 'Отправить снимок'}
@@ -525,7 +564,7 @@ function Photos({
               <Banner tone="critical">
                 <div id={`photo-delete-${крупно}`}>
                   <b>Удалить этот снимок?</b>
-                  <p>В копию дневника снимки не входят. Восстановить его здесь не получится.</p>
+                  <p>Если подключён аккаунт, снимок удалится на обоих устройствах. В файл резервной копии он не входит.</p>
                 </div>
                 <div className="row">
                   <button className="btn" autoFocus aria-describedby={`photo-delete-${крупно}`} disabled={занято} onClick={() => { setУдаляем(null); закрытьRef.current?.focus() }}>Отмена</button>
@@ -573,35 +612,39 @@ export function Labs({
   person: string
   personName: string | null
   now: number
-  onSave: (next: LabTest) => Promise<void>
-  onDelete: (id: string) => void
+  onSave: (next: LabTest, expected: LabTest | null) => Promise<void>
+  onDelete: (expected: LabTest, photoIds: readonly string[]) => Promise<void>
   /** Добавить снимок бланка: уменьшение и запись — снаружи. */
   onAddPhoto: (test: LabTest, file: File) => Promise<void>
   onDeletePhoto: (id: string) => Promise<void>
   onBack: () => void
 }) {
-  const [форма, setФорма] = useDraftState<{ kind: 'test' | 'result'; id: string | null } | null>('labs-form:' + person, null)
+  // Keep the draft attached to its original lab if a sync removes the record.
+  // An existing form must never turn into a new lab for another profile.
+  const [форма, setФорма] = useDraftState<{ kind: 'test' | 'result'; original: LabTest | null } | null>('labs-form:' + person, null)
   const [saving, setSaving] = useDraftState('labs-saving:' + person, false)
   const [saveError, setSaveError] = useDraftState<string | null>('labs-error:' + person, null)
   const currentForm = useRef(форма)
   currentForm.current = форма
   const writing = useRef(false)
   useEffect(() => { setSaveError(null) }, [форма])
-  const save = async (next: LabTest) => {
+  const persist = async (operation: () => Promise<void>, failure: string) => {
     if (writing.current) return false
     writing.current = true
     const draft = форма
     setSaving(true)
     setSaveError(null)
     try {
-      await onSave(next)
+      await operation()
       setФорма(current => current === draft ? null : current)
       return true
     } catch (error) {
-      if (currentForm.current === draft) setSaveError('Не удалось сохранить. Введённые данные оставлены в форме. ' + (error instanceof Error ? error.message : String(error)))
+      if (currentForm.current === draft) setSaveError(failure + ' ' + (error instanceof Error ? error.message : String(error)))
       return false
     } finally { writing.current = false; setSaving(false) }
   }
+  const save = (next: LabTest, expected: LabTest | null) =>
+    persist(() => onSave(next, expected), 'Не удалось сохранить. Введённые данные оставлены в форме.')
   /** Счётчик, который дёргают снимки: по нему пересчитывается занятая память. */
   const [обновление, setОбновление] = useState(0)
 
@@ -615,8 +658,9 @@ export function Labs({
   useEffect(() => {
     void getLabPhotoBytes().then(setЗанято).catch(() => undefined)
   }, [labs, обновление])
-  const правим = форма?.kind === 'test' && форма.id ? (labs.find((t) => t.id === форма.id) ?? null) : null
-  const кому = форма?.kind === 'result' ? (labs.find((t) => t.id === форма.id) ?? null) : null
+  const current = форма?.original && мои.find(t => t.id === форма.original?.id)
+  const unavailable = !!форма?.original && !current
+  const selected = current ?? форма?.original ?? null
 
   return (
     <div className="stack">
@@ -631,30 +675,33 @@ export function Labs({
       </div>
 
       {saveError && <div role="alert"><Banner tone="warning">{saveError}</Banner></div>}
+      {unavailable && <div role="alert"><Banner tone="warning">
+        Анализ больше недоступен в этом профиле. Скопируйте нужные данные и закройте форму кнопкой «Отмена».
+      </Banner></div>}
       {форма?.kind === 'test' && (
         <LabForm
-          key={правим ? 'existing:' + правим.id : 'new:' + person}
+          key={selected ? 'existing:' + selected.id : 'new:' + person}
           busy={saving}
-          test={правим}
+          unavailable={unavailable}
+          photoRevision={обновление}
+          test={selected}
           regimens={regimens}
           person={person}
           now={now}
-          onSave={save}
-          onDelete={() => {
-            if (правим) onDelete(правим.id)
-            setФорма(null)
-          }}
+          onSave={next => save(next, selected)}
+          onDelete={({ expected, photoIds }) => persist(() => onDelete(expected, photoIds), 'Удаление отменено.')}
           onCancel={() => setФорма(null)}
         />
       )}
 
-      {кому && форма?.kind === 'result' && (
+      {selected && форма?.kind === 'result' && (
         <ResultForm
-          key={`${person}:${кому.id}`}
+          key={`${person}:${selected.id}`}
           busy={saving}
-          test={кому}
+          unavailable={unavailable}
+          test={selected}
           now={now}
-          onSave={(результат) => save({ ...кому, results: [...кому.results, результат] })}
+          onSave={(результат) => save({ ...selected, results: [...selected.results, результат] }, selected)}
           onCancel={() => setФорма(null)}
         />
       )}
@@ -710,10 +757,10 @@ export function Labs({
                   }}
                 />
                 <div className="row" style={{ marginTop: 'var(--space-2)' }}>
-                  <button className="btn btn--sm" onClick={() => setФорма({ kind: 'result', id: test.id })}>
+                  <button className="btn btn--sm" onClick={() => setФорма({ kind: 'result', original: test })}>
                     Записать результат
                   </button>
-                  <button className="btn btn--sm" onClick={() => setФорма({ kind: 'test', id: test.id })}>
+                  <button className="btn btn--sm" onClick={() => setФорма({ kind: 'test', original: test })}>
                     Изменить
                   </button>
                 </div>
@@ -725,7 +772,7 @@ export function Labs({
 
       {форма === null && (
         <div className="row row--stack" style={{ marginTop: 'var(--space-4)' }}>
-          <button className="btn btn--primary" onClick={() => setФорма({ kind: 'test', id: null })}>
+          <button className="btn btn--primary" onClick={() => setФорма({ kind: 'test', original: null })}>
             Добавить анализ
           </button>
         </div>
@@ -742,11 +789,8 @@ export function Labs({
 
       {занято > 0 && (
         <div className="muted" style={{ marginTop: 'var(--space-3)' }}>
-          Снимки занимают {formatBytes(занято)} на этом телефоне. В копию дневника они не уезжают — если телефон
-          потеряется, останутся только числа и даты.
-          {/* Честного предупреждения мало, когда сделать с ним нечего. Снимок —
-              единственное в дневнике, что нельзя перебить руками, и выход из
-              этого один: отдать его наружу самому. */}
+          Снимки занимают {formatBytes(занято)} на этом устройстве. Они синхронизируются при подключённом аккаунте.
+          В файл резервной копии входят только результаты без снимков.
           {platform().files.canShare() && ' Снимок открывается нажатием, и оттуда его можно отправить в чат или в облако.'}
         </div>
       )}

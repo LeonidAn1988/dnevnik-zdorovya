@@ -1,3 +1,4 @@
+import { diaryTransaction } from './diaryWrites'
 import type { Medicine, Regimen, Tombstone } from '../../types'
 import { doseUnitOf, stockUnitOf } from '../../logic/units'
 
@@ -46,7 +47,7 @@ type Stores = { boxes: IDBObjectStore; courses: IDBObjectStore; deleted: IDBObje
 
 function mutate<T>(db: IDBDatabase, id: string, operation: (stores: Stores, current: Medicine | undefined, linked: Regimen[]) => T) {
   return new Promise<T>((resolve, reject) => {
-    const tx = db.transaction(['medicines', 'regimens', 'tombstones'], 'readwrite')
+    const tx = diaryTransaction(db, ['medicines', 'regimens', 'tombstones'], 'readwrite')
     const boxes = tx.objectStore('medicines')
     const courses = tx.objectStore('regimens')
     const deleted = tx.objectStore('tombstones')

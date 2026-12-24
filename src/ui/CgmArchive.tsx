@@ -303,6 +303,10 @@ export function CgmArchive({ person, profileName, showArchive = false }: { perso
   const series = current?.series
   const active = series?.find(item => item.sensor === selected) ?? series?.[0]
   const reload = () => setRevision(value => value + 1)
+  useEffect(() => {
+    window.addEventListener('diary-cgm-changed', reload)
+    return () => window.removeEventListener('diary-cgm-changed', reload)
+  }, [])
 
   useEffect(() => {
     let active = true

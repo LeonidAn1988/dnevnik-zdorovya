@@ -22,6 +22,8 @@ import { isEncrypted } from '../logic/crypto'
 import { familyUnset } from '../logic/people'
 import { accumulateMergeLog, emptyMergeLog, FamilyRosterError, mergeChangedAnything, mergeDiary, type Incoming, type MergeLog } from '../logic/merge'
 import { platform, type BackupSource } from '../platform/ports'
+import { enableFamilyDisk } from '../platform/web/account'
+import { useAutoPause } from './useAutoPause'
 import { diskFileName, legacyFile, ownFile, parseToken, type DiskFile } from '../logic/yandex'
 import {
   getInstallId,
@@ -33,6 +35,9 @@ import {
 } from '../db/store'
 
 export interface FamilySyncStatus {
+  paused: boolean
+  accountActive: boolean
+  resumeAuto: () => Promise<void>
   /** Держит ли платформа чужие файлы между запусками. В браузере — нет. */
   supported: boolean
   sources: BackupSource[]
@@ -88,11 +93,13 @@ export interface FamilySyncStatus {
 
 export function useFamilySync({
   ready,
+  accountActive = false,
   settings,
   onSettings,
   onChanged,
 }: {
   ready: boolean
+  accountActive?: boolean
   settings: Settings
   /** Люди добавляются слиянием: у жены мог появиться человек, которого здесь нет. */
   onSettings: (next: Settings | ((prev: Settings) => Settings)) => void
@@ -107,6 +114,7 @@ export function useFamilySync({
    */
   onChanged: (people?: Person[]) => Promise<void>
 }): FamilySyncStatus {
+  const { paused, allowed, resume } = useAutoPause('family', accountActive)
   const port = platform().backup
   const supported = port.canReadSources()
   const [sources, setSources] = useState<BackupSource[]>([])
@@ -162,7 +170,7 @@ export function useFamilySync({
       if (!ключ) throw прервано
       const previous = облачнаяЗапись.current
       if (previous) await ждать(previous.catch(() => undefined))
-      if (!тоЖеПодключение()) throw прервано
+      if (!await allowed() || !тоЖеПодключение()) throw прервано
       const pending = task()
       облачнаяЗапись.current = pending
       void pending.finally(() => {
@@ -175,6 +183,7 @@ export function useFamilySync({
     const устарели: Record<string, boolean> = {}
     let источникДляСлияния: string | null = null
     try {
+      if (!await allowed() || !тоЖеПодключение()) return
       const список = supported ? await ждать(port.sources()) : []
       if (!тоЖеПодключение()) return
       setSources(список)
@@ -291,7 +300,7 @@ export function useFamilySync({
         }
       }
 
-      if (!тоЖеПодключение()) return
+      if (!await allowed() || !тоЖеПодключение()) return
       if (mergeChangedAnything(итог)) {
         try {
           const финал = await platform().storage.mergeFamily(источники, latest.current.settings, тоЖеПодключение)
@@ -326,7 +335,7 @@ export function useFamilySync({
             // чужими данными, а не состояние на начало обмена.
             const { settings } = latest.current
             const дляОтправки = await platform().storage.readDiary(settings)
-            if (!тоЖеПодключение()) return
+            if (!await allowed() || !тоЖеПодключение()) throw прервано
             моё = diskFileName(settings.people.find((p) => p.id === settings.activePerson)?.name, установка)
             const { backupLastAt: _at, backupLastCount: _c, backupLastSignature: _s, pairingKey: _k, ...rest } = settings
             await cloudPort.upload(
@@ -396,7 +405,14 @@ export function useFamilySync({
         void readFamily()
       }
     }
-  }, [port, supported, cloudPort])
+  }, [port, supported, cloudPort, allowed])
+
+  useEffect(() => {
+    if (!accountActive) return
+    cloudConnection.current++
+    повторитьПослеПодключения.current = false
+    отменитьОжидание.current?.()
+  }, [accountActive])
 
   // Метка установки нужна экрану до первого обмена: по ней он показывает, чей
   // файл в папке — этого телефона.
@@ -412,16 +428,17 @@ export function useFamilySync({
 
   // При запуске и при каждом возвращении на экран.
   useEffect(() => {
-    if (!ready || (!supported && !cloudOn)) return
+    if (!ready || paused || (!supported && !cloudOn)) return
     void прочитать()
     const проснулись = () => {
       if (document.visibilityState === 'visible') void прочитать()
     }
     document.addEventListener('visibilitychange', проснулись)
     return () => document.removeEventListener('visibilitychange', проснулись)
-  }, [ready, supported, cloudOn, прочитать])
+  }, [ready, supported, cloudOn, прочитать, paused])
 
   const addSource = useCallback(async () => {
+    if (accountActive) return
     let added: BackupSource | null
     try {
       added = await port.addSource()
@@ -452,8 +469,14 @@ export function useFamilySync({
       return
     }
     setSources(await port.sources())
+    if (paused && !sources.length && !cloudOn) {
+      // Добавлен первый файл после отключения аккаунта. Старых
+      // подключений, которые могли бы возобновиться заодно, нет.
+      try { await resume() } catch { setUnreadable(['Не удалось подключить файл. Проверьте связь с компьютером.']) }
+      return
+    }
     await прочитать()
-  }, [port, прочитать])
+  }, [port, прочитать, accountActive, paused, sources.length, cloudOn, resume])
 
   const removeSource = useCallback(
     async (id: string) => {
@@ -475,7 +498,17 @@ export function useFamilySync({
       const request = ++cloudConnection.current
       отменитьОжидание.current?.()
       if (cloudPort.token() !== ключ) setRosterError(null)
-      cloudPort.setToken(ключ)
+      try {
+        await enableFamilyDisk(() => {
+          if (request !== cloudConnection.current) return false
+          cloudPort.setToken(ключ)
+          return true
+        })
+      } catch {
+        if (request === cloudConnection.current) setCloudError('Не удалось подключить Диск. Проверьте настройки синхронизации.')
+        return false
+      }
+      if (request !== cloudConnection.current) return false
       setCloudError(null)
       try {
         // Сразу проверяем ключ делом: молча сохранить неверный значит обещать
@@ -512,7 +545,16 @@ export function useFamilySync({
     setRosterError(null)
   }, [cloudPort])
 
+  const resumeAuto = useCallback(async () => {
+    try {
+      if (await resume()) setCloudError(null)
+    } catch { setCloudError('Не удалось возобновить обмен. Проверьте подключение аккаунта.') }
+  }, [resume])
+
   return {
+    accountActive,
+    paused: accountActive || (paused && (cloudOn || sources.length > 0)),
+    resumeAuto,
     supported,
     sources,
     busy,

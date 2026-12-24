@@ -11,7 +11,6 @@ export async function run() {
   const legacyMeasurement = { ...measurement, person: undefined, user: 2 }
   const regimen = { id: 'course', medicineId: 'box', person: 'a', times: ['08:00'], updatedAt: 5 }
   const lab = { id: 'lab', owner: 'a', name: 'Анализ', results: [] }
-  const merge = { loser: 'a', winner: 'b', dropMeasurements: true }
   const snapshot = async () => ({ settings: await loadSettings(), readings: await getAllMeasurements(), regimens: await getAllRegimens(), labs: await getAllLabs(), tombstones: await getAllTombstones() })
   for (const store of ['readings', 'regimens', 'labs', 'meta', 'tombstones']) for (const kind of ['throw', 'abort']) {
     useIndexedDbFactory(new IDBFactory())
@@ -22,6 +21,8 @@ export async function run() {
     // Initialize installation metadata before injecting failure in the commit.
     await platform().storage.installId()
     const before = await snapshot()
+    const merge = { loser: 'a', winner: 'b', dropMeasurements: true,
+      expectedMeasurements: before.readings.filter(row => row.person === 'a') }
     IDBObjectStore.prototype.put = function (...args) {
       if (this.name === store) {
         if (kind === 'throw') throw new DOMException('Synthetic quota failure', 'QuotaExceededError')

@@ -1,3 +1,4 @@
+import { diaryTransaction } from './diaryWrites'
 import type { CgmSeriesInfo, CgmWindow } from '../../cgm/archive'
 import {
   CGM_HISTORY_FORMAT, CGM_HISTORY_SOURCE, MAPPED_CGM_SOURCE, sameCgmSample,
@@ -220,7 +221,7 @@ function reviewCgmImport(
       first = Math.min(first, sample.minute)
       last = Math.max(last, sample.minute)
     }
-    const transaction = db.transaction([meta, CGM_SESSIONS, CGM_SAMPLES], mode)
+    const transaction = diaryTransaction(db, [meta, CGM_SESSIONS, CGM_SAMPLES], mode)
     const sessions = transaction.objectStore(CGM_SESSIONS)
     const series = transaction.objectStore(CGM_SAMPLES)
     const result: CgmImportPreview = { added: 0, identical: 0, conflicts: 0, reference: null }
@@ -326,7 +327,7 @@ export function clearCgmHistory(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!Array.isArray(expected)) throw new Error('Сначала проверьте список рядов для удаления.')
-    const transaction = db.transaction([CGM_SESSIONS, CGM_SAMPLES], 'readwrite')
+    const transaction = diaryTransaction(db, [CGM_SESSIONS, CGM_SAMPLES], 'readwrite')
     let changed = false
     const refuse = () => { changed = true; transaction.abort() }
     transaction.onabort = () => reject(changed ? new Error(ARCHIVE_CHANGED)

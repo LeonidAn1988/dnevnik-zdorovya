@@ -50,6 +50,7 @@
     "test:render-fidelity": "node tests/render-fidelity-ui.mjs",
     "test:paths": "node tests/measurement-paths-ui.mjs && node tests/intake-paths-ui.mjs && node tests/person-labels-ui.mjs && node tests/reminder-owners-ui.mjs",
     "test:orbit": "node tests/orbit-model.mjs && node tests/orbit-home-ui.mjs && node tests/orbit-appearance-ui.mjs",
+    "test:account": "node tests/account-transport.mjs && node tests/account-transport-process.mjs && node tests/account-store.mjs && node tests/account-merge.mjs && node tests/account-exchange.mjs && node tests/account-app-ui.mjs && node tests/account-auto-pause-ui.mjs && node tests/account-labs.mjs",
     "test:online-native": "node tests/online-native.mjs",
     "test:online": "node tests/online-background.mjs && node tests/online-background-ui.mjs && node tests/online-projection.mjs && node tests/online-transport.mjs && node tests/online-transport-browser.mjs && node tests/online-app-ui.mjs",
     "test:appearance": "node tests/appearance-flows.mjs && node tests/appearance-ui.mjs --full",

@@ -165,7 +165,7 @@ function ImportForm({ person, profileName, series, onArchiveChange, mapped }: Im
       {toClear ? <>
         <div role="alert">
           <strong>Удалить {readings(total(toClear))} из профиля «{profileName}»?</strong>
-          <div>Будут удалены только {mapped ? 'импортированные таблицы' : 'ряды Juggluco'} ({count(toClear.length)}). Для восстановления понадобятся исходные файлы.</div>
+          <div>Будут удалены только {mapped ? 'импортированные таблицы' : 'ряды Juggluco'} ({count(toClear.length)}). Если включена синхронизация, эти точки удалятся и на втором устройстве. Для восстановления понадобятся исходные файлы.</div>
         </div>
         <div className="row">
           <button type="button" className="btn" disabled={busy} onClick={() => setConfirmClear(null)}>Отмена</button>
@@ -174,7 +174,7 @@ function ImportForm({ person, profileName, series, onArchiveChange, mapped }: Im
       </> : <>
         {mapped ? <>
           {!hasFile && <div>Если LinX 1.7.1 позволяет выгрузить CSV или TSV, нужны номер датчика, дата и время со смещением UTC, глюкоза и единицы.</div>}
-          <div className="muted">Формат LinX пока не подтверждён. Таблица останется на этом устройстве. Проверка и импорт не подключают датчик и не включают оповещения.</div>
+          <div className="muted">Формат LinX пока не подтверждён. В аккаунт попадут только импортированные точки. Сам файл останется здесь. Проверка и импорт не подключают датчик и не включают оповещения.</div>
         </> : !hasFile && <div className="muted">В Juggluco выберите Export → Stream и выключите Calibrated. Сохраните исходный TSV для переноса истории. При включённой связи с компьютером последние точки архива Juggluco доступны на нём.</div>}
         <input ref={fileInput} type="file" accept={mapped ? '.csv,.tsv,.txt,.pdf,.xlsx,text/csv,text/tab-separated-values,text/plain,application/pdf' : '.tsv,.txt,text/tab-separated-values,text/plain'} hidden disabled={busy} onChange={readFile} />
         {status && <div role="status">{status}</div>}

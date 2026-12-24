@@ -169,6 +169,50 @@ export function FamilyScreen({
   busy: boolean
   onBack: () => void
 }) {
+  if (family.paused) {
+    const disk = family.cloud.connected
+    const files = family.sources.length > 0
+    return (
+      <div className="stack">
+        <BackBar onBack={onBack} />
+        <section className="card stack">
+          <h2>Семейный обмен</h2>
+          {family.accountActive ? (
+            <p>Пока подключён аккаунт, приложение не читает семейные файлы и не отправляет дневник на Яндекс.Диск.</p>
+          ) : (
+            <p>Обмен приостановлен. В дневнике остались записи со второго устройства.</p>
+          )}
+          {disk && <div>
+            <div className="tile__label">Яндекс.Диск</div>
+            <button type="button" className="btn btn--sm" onClick={family.cloud.disconnect}>
+              Отключить Яндекс.Диск
+            </button>
+          </div>}
+          {files && <ul className="pills">
+            {family.sources.map(source => (
+              <li className="pill" key={source.id}>
+                <span className="pill__name">{source.name}</span>
+                <button type="button" className="btn btn--sm" onClick={() => void family.removeSource(source.id)}>
+                  Отключить
+                </button>
+              </li>
+            ))}
+          </ul>}
+          {!family.accountActive && <>
+            <Banner tone="warning">
+              {disk && <p>После возобновления на прежний Яндекс.Диск уйдут данные всех профилей, включая измерения, аптечку и анализы.</p>}
+              {(files || (disk && family.cloud.canRead)) && <p>Приложение снова будет читать семейные файлы и применять изменения, включая удаления.</p>}
+            </Banner>
+            <button type="button" className="btn btn--primary" disabled={family.busy} onClick={() => void family.resumeAuto()}>
+              Возобновить семейный обмен
+            </button>
+          </>}
+          {family.cloud.error && <Banner tone="warning">{family.cloud.error}</Banner>}
+          <button type="button" className="btn" onClick={onOpenBackup}>Резервная копия</button>
+        </section>
+      </div>
+    )
+  }
   return (
     <div className="stack">
       <BackBar onBack={onBack} />

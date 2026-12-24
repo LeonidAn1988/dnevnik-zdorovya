@@ -11,7 +11,7 @@ interface Archive {
 
 async function latest(owner: string): Promise<Archive> {
   const store = platform().storage
-  // Only the existing Stream contract may appear on another device. A recent
+  // Only the existing Stream contract may appear in the temporary v1 viewer. A recent
   // local, manually mapped file must neither replace nor mask that series.
   const list = (await store.listCgmSeries(owner))
     .filter(item => item.source === CGM_HISTORY_SOURCE && item.format === CGM_HISTORY_FORMAT)

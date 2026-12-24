@@ -6,11 +6,14 @@ After=diary-relay.socket
 [Service]
 Type=exec
 DynamicUser=yes
+StateDirectory=diary-relay
+StateDirectoryMode=0700
+Environment=ONLINE_ACCOUNT_DATABASE=/var/lib/diary-relay/accounts.sqlite
 WorkingDirectory=/opt/diary-relay
 LoadCredential=verifier:/opt/diary-relay/verifier
 Environment=ONLINE_VERIFIER_FILE=%d/verifier
 Environment=ONLINE_ORIGINS=https://localhost,https://leonidan1988.github.io
-ExecStart=/opt/diary-relay/node --max-old-space-size=48 /opt/diary-relay/server.mjs
+ExecStart=/opt/diary-relay/node --max-old-space-size=32 --max-semi-space-size=1 /opt/diary-relay/server.mjs
 Restart=on-failure
 RestartSec=5
 LimitCORE=0

@@ -50,7 +50,7 @@
     "test:plan-parity": "node tests/plan-parity-journeys.mjs",
     "test:render-fidelity": "node tests/render-fidelity-ui.mjs",
     "test:paths": "node tests/measurement-paths-ui.mjs && node tests/intake-paths-ui.mjs && node tests/person-labels-ui.mjs && node tests/reminder-owners-ui.mjs",
-    "test:orbit": "node tests/orbit-model.mjs && node tests/orbit-home-ui.mjs && node tests/orbit-appearance-ui.mjs && node tools/orbit-entry.mjs",
+    "test:orbit": "node tests/orbit-model.mjs && node tests/orbit-home-ui.mjs && node tests/orbit-appearance-ui.mjs && node tools/orbit-entry.mjs && node tools/orbit-days.mjs",
     "test:account": "node tests/account-transport.mjs && node tests/account-transport-process.mjs && node tests/account-store.mjs && node tests/account-merge.mjs && node tests/account-exchange.mjs && node tests/account-app-ui.mjs && node tests/account-auto-pause-ui.mjs && node tests/account-labs.mjs",
     "test:account-background": "node tests/account-resume.mjs && node tests/account-jobs-native.mjs && node tests/account-consent-native.mjs && node tests/account-jobs-ui.mjs && node tests/account-background.mjs && node tests/account-reminders.mjs && node tests/account-reminders-native.mjs",
     "test:online-native": "node tests/online-native.mjs",

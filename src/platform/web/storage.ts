@@ -59,6 +59,12 @@ function sameMeasurement(current: Measurement, expected: Measurement): boolean {
     fields.every(([key, value]) => Object.hasOwn(current, key) && Object.is(Reflect.get(current, key), value))
 }
 
+// Смена кнопки прибора меняет владельца старых измерений, но не updatedAt.
+// И при правке, и при удалении берём состав семьи из транзакции записи.
+function sameMeasurementOwner(people: Settings['people'] | undefined, current: Measurement, owner?: string): boolean {
+  return owner === undefined || owner === (people?.length ? readingOwnerId(people, current) : current.person)
+}
+
 // Две операции могут получить одну миллисекунду updatedAt. Сверяем также
 // всю вложенную историю, расписание и расход, независимо от порядка ключей.
 export function sameSnapshot(a: unknown, b: unknown): boolean {
@@ -311,8 +317,7 @@ async function deleteWithTombstone(
             throw new Error('Измерение больше недоступно. Удаление отменено. Откройте историю заново.')
           }
           const people = (roster.result as Partial<Settings> | undefined)?.people
-          const actualOwner = people?.length ? readingOwnerId(people, current.result) : current.result.person
-          if (!sameMeasurement(current.result, expected) || (owner && owner !== actualOwner)) {
+          if (!sameMeasurement(current.result, expected) || !sameMeasurementOwner(people, current.result, owner)) {
             throw new Error('Измерение изменилось. Удаление отменено. Откройте запись заново в истории.')
           }
           remove()
@@ -508,7 +513,7 @@ export const webStorage: StoragePort = {
    * все пути записи: и прибор, и восстановление из копии, и ручной ввод.
    * Отфильтровав здесь, забыть фильтр где-то ещё уже нельзя.
    */
-  async putMeasurements(items, stamp = true, requireWrite = false, expected) {
+  async putMeasurements(items, stamp = true, requireWrite = false, expected, owner) {
     if (expected) {
       if (items.length !== 1 || items[0].id !== expected.id || items[0].kind !== expected.kind ||
           items[0].person !== expected.person || items[0].user !== expected.user) {
@@ -528,7 +533,7 @@ export const webStorage: StoragePort = {
       const graves = transaction.objectStore(TOMBSTONES)
       let failure: unknown
       const abort = (error: unknown) => { failure = error; transaction.abort() }
-      withCurrentProfiles(transaction, items.map(item => item.person), () => {
+      withCurrentProfiles(transaction, items.map(item => item.person), people => {
         for (const item of items) {
           // Запросы в транзакции выполняются по порядку. К моменту ответа
           // об удалении уже известна последняя зафиксированная версия строки.
@@ -541,6 +546,9 @@ export const webStorage: StoragePort = {
                 if (!current?.result) throw new Error('Измерение больше недоступно. Правка не сохранена. Откройте историю заново.')
                 if (!sameMeasurement(current.result, expected)) {
                   throw new Error('Измерение изменилось. Правка не сохранена. Откройте запись заново в истории.')
+                }
+                if (!sameMeasurementOwner(people, current.result, owner)) {
+                  throw new ProfileChangedError('Владелец измерения изменился. Правка не сохранена. Откройте запись заново в истории.')
                 }
               }
               if (!ask.result) store.put(item)

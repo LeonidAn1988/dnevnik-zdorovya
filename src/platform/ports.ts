@@ -167,10 +167,11 @@ export interface StoragePort {
    * свежее местных правок.
    *
    * `expected` — снимок одного измерения на момент открытия редактора.
-   * Проверка снимка и запись должны пройти в одной транзакции. При конфликте
-   * или исчезновении измерения правка отклоняется.
+   * `owner` — профиль, в котором открыли редактор. У старой записи кнопка
+   * прибора может сменить владельца без изменения самой строки.
+   * Проверка снимка, владельца и запись должны пройти в одной транзакции.
    */
-  putMeasurements(items: Measurement[], stamp?: boolean, requireWrite?: boolean, expected?: Measurement): Promise<void>
+  putMeasurements(items: Measurement[], stamp?: boolean, requireWrite?: boolean, expected?: Measurement, owner?: string): Promise<void>
   /** Insert missing, non-deleted measurements and return only committed inserts. */
   addNewMeasurements(items: Measurement[], stamp?: boolean): Promise<Measurement[]>
   /** Из редактора удаляем только показанную версию, проверяя и владельца кнопки прибора. */

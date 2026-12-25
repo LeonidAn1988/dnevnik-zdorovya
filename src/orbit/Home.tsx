@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { MealTimer } from '../types'
-import { startOfDay } from '../logic/days'
+import type { MealTimer, Measurement } from '../types'
+import { addDays, startOfDay } from '../logic/days'
 import { doseChangeOn, partWindowOpen } from '../logic/medicines'
 import { plural } from '../logic/plural'
 import { quantity } from './course-description'
-import { today, value, labels, clock, type Dose, type Work, type Group, type OrbitSchedule } from './model'
+import { today, value, clock, type Dose, type Work, type Group, type OrbitSchedule } from './model'
 import { taskLabel } from './fan'
 import { useDraftState } from '../ui/useDraftState'
 import { DayRing, PreviewControls, useDayMotion, usePreview, type OrbitSensor } from './DayRing'
+import { DayHistory, DayLog, keepUnit, readingEntry } from './DayHistory'
 import { Mark, type Symbol as Glyph } from './Mark'
 import { useDialSound } from './clicks'
 
@@ -32,17 +33,15 @@ export interface OrbitHomeProps extends OrbitSchedule {
   onLinkGlucose: (timerId: string, readingId?: string) => Promise<void>
   onCancelMeal: (id: string) => void
   onOpen: (route: Route) => void
+  onOpenIntakeDay?: (day: number) => void
+  onEditMeasurement?: (reading: Measurement) => void
   onAddCourse: () => void
 }
 
 type Panel = 'times' | 'plan' | 'summary' | 'add' | 'group' | 'early'
 const date = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })
+const shortDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' })
 const marks = { bp: 'pulse', glucose: 'drop', pill: 'pill' } as const
-// В узкой строке число остаётся рядом с единицей дозы. Поисковые и
-// озвучиваемые подписи сохраняют исходное написание из справочника.
-function keepUnit(text: string) {
-  return text.replace(/(\d) +(?=[а-яёa-z%])/giu, '$1\u00a0')
-}
 
 function Popup({
   title,
@@ -176,6 +175,7 @@ function DayView(
   const groupItems = sourceTask ? [sourceTask, ...current!.items.filter((t) => t !== sourceTask)] : current?.items
   const [confirmId, confirm] = useState('')
   const [history, browse] = useState(false)
+  const [initialDay, setInitialDay] = useState(data.day)
   const [undoNotice, setUndoNotice] = useState<{ id: string; text: string } | null>(null)
   const [pendingDose, setPendingDose] = useState<string | null>(null)
   const saving = pendingDose !== null
@@ -626,41 +626,38 @@ function DayView(
   )
   const completed = groups.flatMap((g) => g.items.filter((t): t is Dose => t.kind === 'pill' && t.done))
   const entries = [
-    ...records.map((r) => ({ time: clock.format(r.ts), title: labels[r.kind], detail: value(r), kind: r.kind })),
+    ...records.map(readingEntry),
     ...completed.map((t) => ({
-      taskId: t.id,
+      id: t.id,
       time: t.time,
+      ts: t.planned,
       title: taskLabel(t),
-      detail: 'Приём отмечен · время по плану',
       kind: 'pill' as const,
     })),
-  ].sort((a, b) => b.time.localeCompare(a.time))
-  function review(row: (typeof entries)[number]) {
-    if (row.kind !== 'pill') return onOpen(row.kind)
-    const slot = groups.find((g) => g.time === row.time && g.items.some((t) => t.id === row.taskId && t.done))
+  ].sort((a, b) => b.ts - a.ts)
+  function review(row: { time: string; id: string }) {
+    const slot = groups.find((g) => g.time === row.time && g.items.some((t) => t.id === row.id && t.done))
     if (!slot) return onOpen('intake')
     navigate(slot, slot.count > 1)
-    if (slot.count > 1) show('group', row.taskId)
+    if (slot.count > 1) show('group', row.id)
   }
-  const log = (
-    <ol className="oh-list" aria-label="Записи за сегодня">
-      {entries.map((row, i) => (
-        <li key={i}>
-          <button onClick={() => review(row)}>
-            <time>{row.time}</time>
-            <i data-kind={row.kind}>
-              <Mark name={marks[row.kind]} size={20} />
-            </i>
-            <span>
-              <b>{row.title}</b>
-              <small>{row.detail}</small>
-            </span>
-            <Mark name="right" size={17} />
-          </button>
-        </li>
-      ))}
-    </ol>
+  function openDay(day = data.day) {
+    if (lock.current) return
+    preview.cancel()
+    setInitialDay(day)
+    browse(day === data.day && groups.length === 0 && entries.length > 0)
+    show('plan')
+  }
+  const dayButton = (
+    <button type="button" className="oh-open-day" data-open-day aria-label="Весь день"
+      aria-haspopup="dialog" disabled={saving} onClick={() => openDay()}>
+      <Mark name="calendar" size={20} />
+      <span>Весь день</span>
+      <time>{desktop ? date.format(now) : shortDate.format(now)}</time>
+      <Mark name="right" size={18} />
+    </button>
   )
+  const log = <DayLog entries={entries} onDose={review} onOpen={onOpen} onEdit={p.onEditMeasurement} />
   const agenda = (
     <>
       <div className="oh-tabs">
@@ -729,6 +726,7 @@ function DayView(
             empty={empty}
             now={clock.format(now)}
           />
+          {!desktop && dayButton}
         </div>
         {preview.view !== null ? (
           <PreviewControls preview={preview} now={clock.format(now)} />
@@ -847,22 +845,12 @@ function DayView(
             )}
             {!desktop && (
               <div className="oh-mobile">
-                {allDone && !summary ? (
-                  <button onClick={() => show('summary')}>
-                    <Mark name="list" size={20} />
-                    Итоги дня
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => {
-                      browse(false)
-                      show('plan')
-                    }}
-                  >
-                    <Mark name="list" size={20} />
-                    Весь день
-                  </button>
-                )}
+                <button type="button" data-open-yesterday disabled={saving} aria-haspopup="dialog"
+                  onClick={() => openDay(addDays(new Date(data.day), -1).getTime())}>
+                  <Mark name="history" size={20} />
+                  Вчера
+                </button>
+                {allDone && !summary && <button onClick={() => show('summary')}>Итоги дня</button>}
                 {next && next !== current ? (
                   <button onClick={() => navigate(next)}>
                     <Mark name="clock" size={19} />К делу на {next.time}
@@ -881,10 +869,10 @@ function DayView(
         )}
       </section>
       <aside className="oh-side" aria-label="Сегодня">
+        {desktop && dayButton}
         {sensor && p.sensorSummary}
         {desktop && (
           <>
-            <p className="oh-date">{date.format(now)}</p>
             <div className="oh-top">
               <h2>{total ? (allDone ? 'Всё выполнено' : 'План на день') : 'Мой дневник'}</h2>
               {!!total && count}
@@ -967,11 +955,16 @@ function DayView(
               : 'Отметить заранее?'
           }
         >
-          <p className="oh-owner">
+          {panel !== 'plan' && <p className="oh-owner">
             {name} · {date.format(now)}
-          </p>
+          </p>}
           {panel === 'early' && error?.id === early?.id && notice('popup')}
-          {panel === 'plan' && agenda}
+          {panel === 'plan' && (
+            <DayHistory schedule={p} name={name} initialDay={initialDay} onToday={() => browse(true)}
+              onEdit={p.onEditMeasurement} onIntake={p.onOpenIntakeDay}>
+              {agenda}
+            </DayHistory>
+          )}
           {panel === 'summary' && (
             <>
               <p className="oh-count">

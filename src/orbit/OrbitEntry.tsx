@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { canExtendGlucose, orbitAmbiguous, orbitFocus, orbitKey, orbitStatus, orbitTarget, type OrbitField, type OrbitInput } from '../logic/orbitEntry'
+import { canExtendGlucose, canOmitPulse, orbitCorrectionKey, orbitAmbiguous, orbitFocus, orbitKey, orbitStatus, orbitTarget, type OrbitField, type OrbitInput } from '../logic/orbitEntry'
 import { describeWhen, measurementTime, toLocalInput } from '../logic/when'
 import { GLUCOSE_CONTEXT_ORDER, GLUCOSE_CONTEXT_SHORT, type GlucoseContext } from '../types'
 import { registerBackLayer } from '../ui/backLayers'
@@ -15,6 +15,7 @@ const unit = { sys: 'мм рт. ст.', dia: 'мм рт. ст.', bpm: 'уд/ми
 
 type Props = {
   input: OrbitInput
+  edit?: { initial: OrbitInput; status: ReturnType<typeof orbitStatus>; ts: number; deleting: boolean }
   onChange: (input: OrbitInput, restoring?: boolean) => void
   when: string
   fixedTime: boolean
@@ -36,7 +37,7 @@ function ToolIcon({ hand = false }: { hand?: boolean }) {
   </svg>
 }
 
-export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, error, details, hasDetails, context, onContext }: Props) {
+export function OrbitEntry({ input, edit, onChange, when, fixedTime, onTime, busy, error, details, hasDetails, context, onContext }: Props) {
   const bp = input.kind === 'bp'
   const fields = bp ? pressure : sugar
   const empty = !fields.some(key => input[key])
@@ -47,11 +48,11 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
   const heading = useRef<HTMLHeadingElement>(null)
   const values = useRef<HTMLDivElement>(null)
   const title = useId()
-  const status = orbitStatus(input)
-  const target = orbitTarget(input)
+  const status = edit?.status ?? orbitStatus(input)
+  const target = input === edit?.initial ? null : orbitTarget(input)
   const ambiguous = orbitAmbiguous(input)
-  const badTime = measurementTime(when) === null
-  const canSave = !busy && status.valid && (bp || !!context) && !badTime
+  const badTime = (!edit || when !== toLocalInput(edit.ts)) && measurementTime(when) === null
+  const canSave = !busy && !edit?.deleting && status.valid && (bp || !!context) && !badTime
   // Целое число из старой формы уже в ммоль/л. Явные десятые нужны
   // только на экране, чтобы отличить его от цифр с автозапятой.
   const displayed = !bp && !input.glucoseKeys && /^\d{1,2}$/.test(input.mmol)
@@ -66,11 +67,11 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
   useLayoutEffect(() => {
     // В WebKit после исчезновения подтверждения предыдущего замера
     // прокрутка иногда остаётся на месте, а число уходит под шапку.
-    if (bp || sheet || !input.mmol || !values.current) return
+    if (edit || bp || sheet || !input.mmol || !values.current) return
     const header = document.querySelector('.orb-bar')?.getBoundingClientRect().bottom ?? 0
     const top = values.current.getBoundingClientRect().top
     if (top < header) window.scrollBy({ top: top - header - 8, behavior: 'instant' })
-  }, [bp, input.mmol, sheet])
+  }, [bp, input.mmol, sheet, edit])
 
   useLayoutEffect(() => {
     const el = modal.current
@@ -83,17 +84,18 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
   function focus(key: OrbitField) {
     if (busy) return
     setBackup(null)
-    onChange(orbitFocus(input, key))
+    const next = orbitFocus(input, key)
+    onChange(edit && bp && next !== input ? { ...next, single: true } : next)
   }
   function press(key: string) {
     if (busy) return
-    const next = orbitKey(input, key)
+    const next = edit ? orbitCorrectionKey(input, edit.initial, key) : orbitKey(input, key)
     if (next === input) return
     // При смене кнопок фокус не должен уйти в body посреди набора с клавиатуры.
-    if (input.fork || next.fork || key === 'next' || key === 'clear' || key === 'back' || backup) {
+    if (input.fork || next.fork || key === 'noPulse' || key === 'next' || key === 'clear' || key === 'back' || backup) {
       heading.current?.focus({ preventScroll: true })
     }
-    setBackup(key === 'clear' && !empty ? input : null)
+    setBackup(!edit && key === 'clear' && !empty ? input : null)
     onChange(next)
   }
   function keyboard(event: KeyboardEvent) {
@@ -104,11 +106,11 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
     if (!event.repeat || key === 'back') press(key)
   }
 
-  return <div className="oe-grid" data-side={hand} onKeyDown={keyboard}>
+  return <div className="oe-grid" inert={edit?.deleting} data-side={hand} onKeyDown={keyboard}>
     <div className="oe-sky">
       <div className="oe-top">
-        <h2 ref={heading} tabIndex={-1}>{bp ? 'Записать измерение' : 'Записать сахар'}</h2>
-        <button type="button" className="oe-details" aria-haspopup="dialog" aria-label={`${time}. ${bp ? 'Дата, время, рука и примечание' : 'Дата и время'}`}
+        <h2 ref={heading} tabIndex={-1}>{edit ? 'Исправить запись' : bp ? 'Записать измерение' : 'Записать сахар'}</h2>
+        <button type="button" className="oe-details" aria-haspopup="dialog" aria-label={`${time}. ${bp ? 'Дата, время, рука и примечание' : edit ? 'Дата, время и примечание' : 'Дата и время'}`}
           onClick={() => setSheet('details')}>
           <Mark name="clock" size={18}/>{time}<Mark name={hasDetails ? 'page' : 'controls'} size={18}/>
         </button>
@@ -136,6 +138,14 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
           setBackup(null)
         }}>Вернуть</button>}
       </div>
+      {edit && <div className="oe-actions">
+        <button type="button" disabled={input === edit.initial} onClick={() => {
+          heading.current?.focus({ preventScroll: true })
+          onChange(edit.initial, true)
+        }}>Вернуть</button>
+        {bp && <button type="button" disabled={!canOmitPulse(input, edit.initial)}
+          onClick={() => press('noPulse')}>Без пульса</button>}
+      </div>}
       {input.fork && <div className="oe-resolve">
         <button type="button" data-key="third" onClick={() => press('third')}>Нижнее {input.dia}{input.fork}</button>
         <button type="button" data-key="first" onClick={() => press('first')}>Пульс {input.fork}…</button>
@@ -162,7 +172,9 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
         </aside>
       </div>
       <button className="oe-save" type="submit" disabled={!canSave}>
-        <Mark name="check"/>{busy ? 'Сохранение…' : !bp && status.valid ? 'Записать ' + displayed.mmol : 'Записать'}
+        <Mark name="check"/>{busy && !edit?.deleting ? 'Сохранение…' : edit
+          ? 'Сохранить' + (!status.valid ? '' : bp ? ' ' + input.sys + '/' + input.dia + (input.bpm ? ' · ' + input.bpm : '') : ' ' + displayed.mmol)
+          : !bp && status.valid ? 'Записать ' + displayed.mmol : 'Записать'}
       </button>
     </div>
     {sheet && <dialog className="orb-dialog oe-dialog" ref={modal} aria-labelledby={title}

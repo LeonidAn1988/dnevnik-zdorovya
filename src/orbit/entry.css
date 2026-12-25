@@ -338,6 +338,7 @@
     position:absolute;
     width:1px;
     height:1px;
+    overflow:hidden;
     clip-path:inset(50%);
     white-space:nowrap;
   }
@@ -432,4 +433,61 @@
 }
 :root:not([data-theme=light]) .orbit-entry .coast .c-day {display:none}
 :root:not([data-theme=light]) .orbit-entry .coast .c-night {display:inline}
+}
+
+/* Редактор занимает собственный слой над журналом. Под ним остаются
+   выбранная дата, прокрутка списка и отдельный черновик нового замера. */
+.oe-editor {
+  width:min(100vw,520px);
+  max-width:100vw;
+  max-height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+  margin:auto;
+  padding:0 clamp(6px,2vw,14px) 10px;
+  color:var(--ink);
+  background:var(--paper);
+  border:0;
+  border-radius:var(--radius);
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+.oe-editor::backdrop {background:rgb(8 22 36 / .6)}
+.oe-editor .oe-owner,.oe-editor .oe-confirm,.oe-editor .oe-actions {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  padding-block:5px;
+}
+.oe-editor .oe-owner strong {min-width:0;overflow-wrap:anywhere;font-size:.95rem;text-align:center}
+.oe-editor .oe-owner button {flex:none;min-height:44px;padding-inline:8px}
+.oe-editor .oe-owner .oe-delete {width:46px;color:var(--critical-text)}
+.oe-editor .oe-confirm {justify-content:center;flex-wrap:wrap}
+.oe-editor fieldset {max-width:100%}
+.oe-editor .oe-deck .oe-save {font-size:min(1.18rem,5.25vw)}
+.oe-editor .oe-deck .oe-save svg {flex-shrink:0}
+.oe-editor .oe-actions {justify-content:center;padding-block:0}
+.oe-editor .oe-actions button {color:var(--accent);flex:1;min-height:44px;background:var(--tint)}
+.oe-editor .oe-actions button:disabled {color:var(--muted);background:transparent}
+.oe-editor .oe-grid {min-height:0}
+.oe-editor .orbit-entry {--oe-room:calc(100dvh - 106px);--oe-key:clamp(46px,7.2dvh,68px)}
+.oe-editor .oe-status {padding:2px 0;min-height:32px}
+.oe-editor .oe-keyboard {margin-top:var(--oe-gap)}
+.oe-editor .oe-values [data-field=mmol] strong {white-space:normal;overflow-wrap:anywhere}
+@media(min-width:940px) {
+  .oe-editor {width:min(96%,980px);padding:4px 20px 20px}
+  .oe-editor .oe-grid {gap:24px}
+  .oe-editor .oe-values strong {font-size:min(6.6vw,4.1rem,75px)}
+}
+@media(max-width:939px) {
+  .oe-editor .coast {min-height:clamp(30px,7dvh,74px)}
+  .oe-editor .oe-owner {font-size:.875rem}
+  .oe-editor .oe-values strong {font-size:min(14vw,3.8rem)}
+}
+@media(max-width:520px) {
+  .oe-editor {inset-inline-start:0;margin-inline:0}
+}
+@media(max-height:740px) and (max-width:939px) {
+  .oe-editor .coast {display:none}
+  .oe-editor .oe-deck {margin-top:0}
+  .oe-editor .orbit-entry {--oe-key:45px}
 }

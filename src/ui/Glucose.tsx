@@ -4,7 +4,7 @@ import { useEntryNumbers } from './useEntryNumbers'
 import { wheelSubmitError } from './WheelField'
 import type { Measurement } from '../types'
 import { ReadingReceipt } from './ReadingReceipt'
-import { Fragment, useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useContext, useState } from 'react'
 import { useDraftState } from './useDraftState'
 import { десятичное } from '../logic/plural'
 import { GLUCOSE_CONTEXT_LABELS, type GlucoseContext, type GlucoseReading, GLUCOSE_CONTEXT_ORDER, GLUCOSE_CONTEXT_SHORT } from '../types'
@@ -14,7 +14,7 @@ import type { GlucoseSummary } from '../logic/stats'
 import { describeWhen, measurementTime, toLocalInput } from '../logic/when'
 import { Banner, Reveal } from './bits'
 import { ValueField } from './ValueField'
-import { GlucoseEditor } from './EditRow'
+import { GlucoseEditor, OrbitEditContext } from './EditRow'
 import { PencilIcon } from './icons'
 
 const DATE_TIME = new Intl.DateTimeFormat('ru-RU', {
@@ -282,6 +282,7 @@ export function GlucoseList({
   onDelete?: (original: GlucoseReading) => Promise<void>
   onUpdate?: (reading: GlucoseReading, expected: GlucoseReading) => Promise<void>
 }) {
+  const orbitEdit = useContext(OrbitEditContext)
   const [editingId, setEditingId] = useState<string | null>(null)
 
   if (readings.length === 0) {
@@ -334,8 +335,9 @@ export function GlucoseList({
                           className="row-edit"
                           title="Изменить замер"
                           aria-label={`Изменить замер от ${DATE_TIME.format(reading.ts)}`}
-                          aria-expanded={editing}
-                          onClick={() => setEditingId(editing ? null : reading.id)}
+                          aria-haspopup={orbitEdit ? 'dialog' : undefined}
+                          aria-expanded={orbitEdit ? undefined : editing}
+                          onClick={() => orbitEdit ? orbitEdit(reading, !!onDelete) : setEditingId(editing ? null : reading.id)}
                         >
                           <PencilIcon />
                         </button>

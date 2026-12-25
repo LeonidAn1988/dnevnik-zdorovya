@@ -66,8 +66,8 @@ export function getAllMeasurements(): Promise<Measurement[]> {
   return platform().storage.allMeasurements()
 }
 
-export function putMeasurements(items: Measurement[], stamp = true, requireWrite = false, expected?: Measurement): Promise<void> {
-  return platform().storage.putMeasurements(items, stamp, requireWrite, expected)
+export function putMeasurements(items: Measurement[], stamp = true, requireWrite = false, expected?: Measurement, owner?: string): Promise<void> {
+  return platform().storage.putMeasurements(items, stamp, requireWrite, expected, owner)
 }
 
 /**

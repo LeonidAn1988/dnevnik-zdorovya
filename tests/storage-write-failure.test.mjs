@@ -134,6 +134,42 @@ async function checkMeasurementEdits() {
   console.log('  ok   measurement edits compare the full original row atomically, including owner and deletion')
 }
 
+async function checkMeasurementEditOwner() {
+  useIndexedDbFactory(new IDBFactory())
+  const people = [{ id: 'a', name: 'А', deviceUser: 1 }, { id: 'b', name: 'Б', deviceUser: 2 }]
+  const settings = { ...DEFAULT_SETTINGS, people, activePerson: 'a' }
+  await saveSettings(settings)
+  const legacy = { id: 'bp', kind: 'bp', ts: 1111, user: 1, source: 'device', device: 'sample',
+    sys: 120, dia: 80, bpm: 73, ihb: true, mov: false, arm: 'left', updatedAt: 10 }
+  const explicit = { id: 'glucose', kind: 'glucose', ts: 2222, user: 1, person: 'a',
+    source: 'import', mmol: 5.67, context: 'fasting', updatedAt: 15 }
+  await putMeasurements([legacy, explicit], false)
+  const edited = { ...legacy, sys: 122, updatedAt: 20 }
+  await putMeasurements([edited], false, true, legacy, 'a')
+  assert.deepEqual(await getAllMeasurements(), [edited, explicit])
+
+  // The other tab reassigns only the device button. The entire expected
+  // snapshot still matches, and the active profile has not changed either.
+  await saveSettings({ ...settings, people: people.map(p => ({ ...p, deviceUser: 3 - p.deviceUser })) })
+  const conflict = { name: 'ProfileChangedError', message: /Владелец измерения изменился/ }
+  const next = { ...edited, dia: 82, updatedAt: 30 }
+  await assert.rejects(putMeasurements([next], false, true, edited, 'a'), conflict)
+  const annotated = { ...explicit, note: 'Проверено', updatedAt: 40 }
+  await assert.rejects(putMeasurements([annotated], true, true, explicit, 'b'), conflict)
+  assert.deepEqual(await getAllMeasurements(), [edited, explicit])
+  assert.deepEqual(await getAllTombstones(), [])
+
+  // A legacy reading follows the reassigned button. An explicit person
+  // takes precedence, even when the device button points to someone else.
+  await putMeasurements([next], false, true, edited, 'b')
+  await putMeasurements([annotated], false, true, explicit, 'a')
+  assert.deepEqual(await getAllMeasurements(), [next, annotated])
+  await saveSettings({ ...settings, people: people.map(({ id, name }) => ({ id, name })) })
+  await assert.rejects(putMeasurements([{ ...next, bpm: 75 }], true, true, next, 'b'), conflict)
+  assert.deepEqual(await getAllMeasurements(), [next, annotated])
+  console.log('  ok   measurement edits follow the current device owner only for legacy readings')
+}
+
 /** Rejection must settle even when put throws inside an IDB success callback. */
 export async function run() {
   installWebPlatform()
@@ -182,6 +218,7 @@ export async function run() {
   assert.equal((await getAllRegimens()).some(row => row.id === 'new-orphan'), false)
   console.log('  ok   user saves reject course/medicine tombstones atomically; imports still skip')
   await checkMeasurementEdits()
+  await checkMeasurementEditOwner()
   await checkMeasurementRemoval()
   return 0
 }

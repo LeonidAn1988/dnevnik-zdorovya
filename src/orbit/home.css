@@ -95,8 +95,53 @@
 :where(.orbit-home) .oh-side {min-width:0;padding-inline:var(--oh-edge)}
 :where(.orbit-home) .oh-side h3,:where(.orbit-home) .oh-task h3,:where(.orbit-home) .oh-early h3 {font-size:1.13em;color:var(--ink);font-weight:620;letter-spacing:-.015em}
 :where(.orbit-home) .oh-side h3 {border-top:1px solid var(--line);margin:18px 0 9px;padding-top:16px}
-:where(.orbit-home) .oh-date {font-weight:550;color:var(--warm)}
-:where(.orbit-home) .oh-date::first-letter {text-transform:uppercase}
+.orbit-home .oh-open-day {
+  color:var(--accent);
+  background:var(--tint);
+  border-radius:18px;
+  line-height:1.16;
+  font-weight:650;
+}
+.orbit-home .oh-open-day time {font-weight:510}
+.orbit-home .oh-side .oh-open-day {
+  width:100%;
+  padding:10px 12px;
+  flex-wrap:wrap;
+  justify-content:flex-start;
+  gap:4px 8px;
+}
+.orbit-home .oh-side .oh-open-day time {margin-left:auto}
+/* Pair the calendar with the existing "Ход дня" control in the opposite
+   corner. Neither the dial nor the primary dose button has to move. */
+.orbit-home .oh-picture .oh-open-day {
+  position:absolute;
+  bottom:1%;
+  left:3%;
+  display:grid;
+  grid-template-columns:auto auto;
+  gap:0 6px;
+  align-content:center;
+  width:clamp(94px,31cqw,136px);
+  padding:3px 4px;
+  background:var(--panel);
+  box-shadow:inset 0 0 0 1px var(--accent),0 3px 8px var(--lift);
+  font-size:clamp(15px,4.35cqw,18px);
+  white-space:nowrap;
+}
+.orbit-home .oh-picture .oh-open-day svg:first-child {grid-row:1/3}
+.orbit-home .oh-picture .oh-open-day svg:last-child {display:none}
+.orbit-home .oh-picture .oh-open-day time {font-size:.92em}
+@container (max-width:480px) {
+  .orbit-home .oh-picture .oh-open-day {
+    grid-template-columns:1fr;
+    width:min(24cqw,100px);
+    left:1%;
+    bottom:0;
+    padding:3px 0;
+    font-size:clamp(14px,4.4cqw,16px);
+  }
+  .orbit-home .oh-picture .oh-open-day svg:first-child {display:none}
+}
 :where(.orbit-home) .oh-top {display:flex;align-items:center;justify-content:space-between;gap:10px}
 :where(.orbit-home) .oh-top h2 {font-size:1.42em;font-weight:640;letter-spacing:-.025em;color:var(--ink)}
 :where(.orbit-home) .oh-count {color:var(--accent);font-size:1.06em;font-weight:650;white-space:nowrap}
@@ -106,7 +151,7 @@
 .orbit-home .oh-tabs button[aria-label] {margin-left:auto;color:var(--accent)}
 :where(.orbit-home) .oh-list {list-style:none;padding-inline:4px;position:relative;scrollbar-width:thin}
 :where(.orbit-home) .oh-list li + li {border-top:1px solid var(--line)}
-.orbit-home .oh-list button {
+.orbit-home .oh-list button,.orbit-home .oh-list .oh-readonly {
   width:100%;
   display:grid;
   grid-template-columns:auto auto minmax(0,1fr) auto;
@@ -115,7 +160,67 @@
   text-align:left;
   gap:clamp(7px,1vw,13px);
   position:relative;
+  align-items:center;
 }
+.orbit-home .oh-list .oh-readonly {grid-template-columns:auto auto minmax(0,1fr)}
+.orbit-home .oh-list .oh-edit {display:block;margin-top:3px;color:var(--accent);font-size:.9em}
+.orbit-home .oh-list [data-day-edit] > svg {color:var(--accent)}
+.orbit-home .oh-day-heading {display:flex;align-items:center;gap:12px;justify-content:space-between}
+.orbit-home .oh-day-heading button {flex:none;color:var(--accent);font-weight:630}
+.orbit-home .oh-day-heading button:disabled {background:none;color:var(--muted)}
+.orbit-home .oh-days {
+  display:grid;
+  grid-template-columns:48px minmax(0,1fr) 48px;
+  gap:8px;
+  margin:3px 0 12px;
+}
+.orbit-home .oh-days button {background:var(--tint);color:var(--accent);border-radius:50%}
+.orbit-home .oh-days [data-day-prev] svg {transform:rotate(180deg)}
+.orbit-home .oh-days button:disabled {opacity:.45}
+.orbit-home .oh-calendar {position:relative}
+.orbit-home .oh-calendar input {
+  min-width:0;
+  width:100%;
+  min-height:48px;
+  border:1px solid var(--edge);
+  background:var(--panel);
+  color:var(--ink);
+  font:570 clamp(16px,1rem,19px)/1.2 var(--font);
+  text-align:center;
+  padding:4px 8px;
+  border-radius:var(--radius-sm);
+}
+.orbit-home .oh-calendar input:focus-visible {outline:3px solid var(--accent);outline-offset:1px}
+/* Use an unambiguous Russian month even on a US-configured WebView.
+   Keep the native field and its keyboard editing, date limits and picker. */
+.orbit-home .oh-calendar > span {
+  position:absolute;
+  inset:1px;
+  border-radius:calc(var(--radius-sm) - 1px);
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  background:var(--panel);
+  gap:6px;
+  pointer-events:none;
+  font-size:clamp(16px,1rem,18px);
+  font-weight:580;
+}
+.orbit-home .oh-calendar > span svg {flex:none;color:var(--accent)}
+.orbit-home .oh-calendar input:focus + span {display:none}
+.orbit-home .oh-calendar input::-webkit-calendar-picker-indicator {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  margin:0;
+  padding:0;
+  opacity:0;
+  cursor:pointer;
+}
+.orbit-home .oh-history [data-day-intake] {width:100%;margin-top:8px}
+.orbit-home .oh-sheet:has(.oh-history) {height:min(720px,90dvh)}
+.orbit-home .oh-history .oh-list {max-height:none;overflow:visible}
 :where(.orbit-home) .oh-list button[aria-current=true],:where(.orbit-home) .oh-list button[aria-current=true] small {color:var(--warm)}
 :where(.orbit-home) .oh-list button[aria-current=true]::before {
   content:"";

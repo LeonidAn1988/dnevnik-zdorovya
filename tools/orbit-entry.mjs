@@ -1,5 +1,6 @@
 /** URL=http://localhost:5199 node tools/orbit-entry.mjs
- * Disposable contexts only. All writes go through the running application.
+ * Disposable contexts only. Actions go through the running application.
+ * The second writer in the conflict test uses webStorage directly.
  * IndexedDB is read independently of React, including after a hard reload.
  */
 import assert from 'node:assert/strict'
@@ -58,6 +59,7 @@ async function exercise({ width, height, touch, theme, scale }) {
   const bp = page.locator('form[data-measure-entry=bp]')
   const glucose = page.locator('form[data-measure-entry=glucose]')
   const receipt = page.locator('.reading-receipt')
+  const editor = page.locator('dialog[open].oe-editor')
   const rows = () => page.evaluate(() => window.entryFixture.allMeasurements())
   const save = form => form.locator('button[type=submit]')
   const key = (k, form = bp) => hit(form.locator('button[data-key="' + k + '"]'))
@@ -66,11 +68,15 @@ async function exercise({ width, height, touch, theme, scale }) {
     assert.equal(await save(form).isEnabled(), wanted, width + ' · ' + await form.innerText())
   }
   const checkFit = async form => {
-    const bad = await form.evaluate(node => [node, ...node.querySelectorAll('button[data-key],button[data-field],button[data-meal]')]
+    // Chromium can widen the layout viewport for an overflowing child.
+    // Always check against the actual emulated screen, not just innerWidth.
+    const bad = await form.evaluate((node, screenWidth) => [node, ...node.querySelectorAll('.oe-grid,button')]
       .filter(el => el.offsetWidth && (el.getBoundingClientRect().left < -1 ||
-        el.getBoundingClientRect().right > window.innerWidth + 1 || el.scrollWidth > el.clientWidth + 2))
-      .map(el => [el.tagName, el.innerText.slice(0, 40), el.clientWidth, el.scrollWidth]))
+        el.getBoundingClientRect().right > Math.min(screenWidth, innerWidth) + 1 || el.scrollWidth > el.clientWidth + 2))
+      .map(el => [el.tagName, el.innerText.slice(0, 40), el.getBoundingClientRect().right, el.clientWidth, el.scrollWidth, innerWidth]), width)
     assert.deepEqual(bad, [], 'Cropped measurement or key at ' + width)
+    const layout = await page.evaluate(() => innerWidth)
+    assert(layout <= width + 1, 'Layout viewport expanded from ' + width + ' to ' + layout)
   }
   const checkValues = async (form, fields) => {
     const labels = fields.kind === 'bp'
@@ -138,24 +144,32 @@ async function exercise({ width, height, touch, theme, scale }) {
     await bp.waitFor()
   }
   const expected = new Map()
+  const meals = {
+    'after-meal': ['2 часа после еды', '2 ч после еды'],
+    'before-meal': ['До еды', 'До еды'],
+    fasting: ['Натощак', 'Натощак'],
+  }
+  const checkReceipt = async row => {
+    const owner = row.person === 'p2' ? 'Борис' : 'Анна'
+    await receipt.filter({ hasText: owner }).waitFor()
+    const text = await receipt.innerText()
+    if (row.kind === 'bp') {
+      assert(text.includes(row.sys + '/' + row.dia + ' мм'), text)
+      if (row.bpm === null) assert.doesNotMatch(text, /пульс/i)
+      else assert(text.includes('пульс ' + row.bpm), text)
+    } else {
+      assert(text.includes('Записано: ' + tenths(row.mmol) + ' ммоль/л'), text)
+      assert(text.includes(meals[row.context][0]), text)
+    }
+  }
   const remember = async (form, fields, other = false) => {
     await ready(true, form)
     await checkFit(form)
     await checkValues(form, fields)
-    const owner = other ? 'Борис' : 'Анна'
     const before = await rows()
     assert.equal(before.length, expected.size, 'A draft unexpectedly created a reading')
     await hit(save(form))
-    await receipt.filter({ hasText: owner }).waitFor()
-    const text = await receipt.innerText()
-    if (fields.kind === 'bp') {
-      assert(text.includes(fields.sys + '/' + fields.dia + ' мм'), text)
-      if (fields.bpm === null) assert.doesNotMatch(text, /пульс/i)
-      else assert(text.includes('пульс ' + fields.bpm), text)
-    } else {
-      assert(text.includes('Записано: ' + tenths(fields.mmol) + ' ммоль/л'), text)
-      assert.match(text, /2 часа после еды/)
-    }
+    await checkReceipt({ ...fields, person: other ? 'p2' : 'p1' })
     const after = await rows()
     const fresh = after.filter(r => !expected.has(r.id))
     assert.equal(fresh.length, 1, 'Expected one new measurement')
@@ -172,6 +186,118 @@ async function exercise({ width, height, touch, theme, scale }) {
     const all = await rows()
     assert.equal(all.length, expected.size)
     for (const r of all) assert.deepEqual(r, expected.get(r.id), 'Unexpected change to ' + r.id)
+  }
+  const historyRow = row => page.locator('.readings-table tbody tr')
+    .filter({ has: page.locator('td[data-col=note]').filter({ hasText: row.note }) })
+  const checkHistory = async row => {
+    const item = historyRow(row)
+    assert.equal(await item.count(), 1, 'Expected one history row for ' + row.note)
+    const cell = async column => (await item.locator('td[data-col=' + column + ']').textContent()).trim()
+    const time = new Date(row.ts).toLocaleTimeString('ru-RU', { timeZone:'Europe/Moscow', hour:'2-digit', minute:'2-digit' })
+    assert((await cell('when')).includes(time), 'History time did not update')
+    if (row.kind === 'bp') {
+      assert.equal(await cell('val'), row.sys + '/' + row.dia)
+      assert.equal(await cell('bpm'), row.bpm === null ? '—' : row.bpm + ' уд/мин')
+      assert.match(await cell('marks'), /правая рука/)
+    } else {
+      assert.equal(await cell('val'), tenths(row.mmol))
+      assert.equal(await cell('bpm'), meals[row.context][1])
+    }
+  }
+  const beginEdit = async (row, fromList = false) => {
+    const action = fromList ? historyRow(row).locator('button.row-edit') : button(receipt, 'Исправить запись')
+    if (fromList) await action.evaluate(el => el.scrollIntoView({ block:'center', behavior:'instant' }))
+    await hit(action)
+    await editor.locator('.oe-grid').waitFor()
+    assert((await editor.innerText()).includes(row.person === 'p2' ? 'Борис' : 'Анна'), 'Wrong editor owner')
+    await checkFit(editor)
+    await checkValues(editor, row)
+    if (width === 390) {
+      const blocked = await editor.evaluate(dialog => [...dialog.querySelectorAll('button')]
+        .filter(el => {
+          if (!el.offsetWidth || el.disabled) return false
+          const box = el.getBoundingClientRect()
+          return box.top < 0 || box.bottom > innerHeight + 1 ||
+            !el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+        }).map(el => el.getAttribute('aria-label') || el.innerText))
+      assert.deepEqual(blocked, [], 'Editor buttons require scrolling at 390×844')
+    }
+    if (row.kind === 'glucose') {
+      assert.equal(await editor.locator('[data-meal][aria-pressed=true]').getAttribute('data-meal'), row.context)
+    }
+  }
+  const cancelEdit = async row => {
+    await hit(button(editor, 'Отмена'))
+    await editor.waitFor({ state:'hidden' })
+    await checkReceipt(row)
+    await persisted()
+  }
+  const changeDetails = async (kind, time, note) => {
+    await hit(editor.locator('button.oe-details'))
+    const details = editor.locator('dialog[open].oe-dialog')
+    const when = details.locator('input[type=datetime-local]')
+    await when.fill('2026-08-16T10:01')
+    assert(await button(details,'Готово').isDisabled(), 'Future measurement allowed')
+    await when.fill('2026-08-15T' + time)
+    if (kind === 'bp') await details.getByLabel('Рука').selectOption('right')
+    await details.getByLabel('Примечание').fill(note)
+    await hit(button(details, 'Готово'))
+    await details.waitFor({ state:'hidden' })
+    return { note, ts: Date.parse('2026-08-15T' + time + ':00+03:00') }
+  }
+  const applyEdit = async (row, patch) => {
+    const next = { ...row, ...patch }
+    await checkValues(editor, next)
+    await ready(true, editor)
+    const submit = editor.locator('button.oe-save[type=submit]')
+    assert.match(await submit.innerText(), /Сохранить/)
+    await hit(submit)
+    await editor.waitFor({ state:'hidden' })
+    const actual = (await rows()).find(r => r.id === row.id)
+    assert(actual && actual.updatedAt >= row.updatedAt, 'Edited measurement lost its ID or revision')
+    // Compare the entire record: owner, device user, source and all untouched
+    // fields must survive both the receipt and list paths.
+    assert.deepEqual(actual, { ...next, updatedAt:actual.updatedAt })
+    expected.set(row.id, actual)
+    await persisted()
+    await checkReceipt(actual)
+    if (actual.note) await checkHistory(actual)
+    return actual
+  }
+  const removeAndUndo = async row => {
+    await beginEdit(row, true)
+    await hit(button(editor, 'Удалить запись'))
+    await hit(button(editor, 'Да, удалить'))
+    await editor.waitFor({ state:'hidden' })
+    const undo = page.getByRole('status').filter({ hasText:'Запись удалена.' })
+    await undo.waitFor()
+    expected.delete(row.id)
+    await persisted()
+    assert.equal(await historyRow(row).count(), 0)
+    await hit(button(undo, 'Вернуть'))
+    await undo.waitFor({ state:'hidden' })
+    // An undo intentionally uses a new ID so the old tombstone remains
+    // valid for account sync. No second copy may reappear on reload.
+    const id = 'restored:' + row.id
+    const restored = (await rows()).find(r => r.id === id)
+    assert(restored, 'Undo did not restore ' + row.kind)
+    assert.deepEqual(restored, { ...row, id, updatedAt:restored.updatedAt })
+    expected.set(id, restored)
+    await persisted()
+    await checkHistory(restored)
+  }
+  const secondWriter = async (before, patch) => {
+    const after = { ...before, ...patch }
+    await page.evaluate(({ before, after }) =>
+      window.entryFixture.putMeasurements([after], false, true, before), { before, after })
+    expected.set(after.id, after)
+    return after
+  }
+  const reloadPressure = async () => {
+    await page.reload()
+    await page.locator('.app[data-style=orbit]').waitFor()
+    await open('bp', bp)
+    await persisted()
   }
   const meal = glucose.locator('[data-meal=after-meal]')
   const chooseMeal = async () => {
@@ -220,26 +346,56 @@ async function exercise({ width, height, touch, theme, scale }) {
     await checkReach(bp, 'without pulse')
     const emptyPulse = await pressure(98,63)
     await capture('receipt')
-    await hit(button(receipt, 'Исправить запись'))
-    const editor = receipt.locator('form.editrow')
-    const pulse = editor.getByLabel('Пульс', {exact:true})
-    assert.equal(await pulse.inputValue(), '')
-    await pulse.fill('7')
-    await hit(button(editor,'Сохранить'))
-    await editor.getByRole('alert').waitFor()
+    await beginEdit(emptyPulse)
+    await capture('editor-bp-empty-pulse')
+    await key('clear', editor)
+    await ready(false, editor)
+    await hit(button(editor, 'Вернуть'))
+    await checkValues(editor, emptyPulse)
+    await hit(editor.locator('[data-field=bpm]'))
+    await key('7', editor)
+    await ready(false, editor)
+    await cancelEdit(emptyPulse)
+
+    await beginEdit(emptyPulse)
+    await key('1', editor)
+    await ready(false, editor)
+    await hit(button(editor, 'Вернуть'))
+    await checkValues(editor, emptyPulse)
+    await hit(editor.locator('[data-field=sys]'))
+    await digits('99', editor)
+    await checkValues(editor, { ...emptyPulse, sys:99 })
+    await hit(editor.locator('[data-field=bpm]'))
+    await digits('105', editor)
+    const bpDetails = await changeDetails('bp', '09:17', 'Утренний замер')
+    await capture('editor-bp-single')
+    const corrected = await applyEdit(emptyPulse, { sys:99, bpm:105, arm:'right', ...bpDetails })
+    await beginEdit(corrected, true)
+    await hit(button(editor, 'Удалить запись'))
+    assert(await save(editor).evaluate(el => el.disabled || !!el.closest('[inert]')))
+    await hit(button(editor, 'Оставить'))
+    await checkValues(editor, corrected)
     await persisted()
-    await pulse.fill('')
-    await editor.getByLabel('Верхнее',{exact:true}).fill('98.4')
-    await hit(button(editor,'Сохранить'))
-    await editor.getByRole('alert').filter({ hasText: 'целое число' }).waitFor()
-    await persisted()
-    await editor.getByLabel('Верхнее',{exact:true}).fill('99')
-    await hit(button(editor,'Сохранить'))
-    await receipt.filter({ hasText:'99/63 мм' }).waitFor()
-    const corrected = (await rows()).find(r => r.id === emptyPulse.id)
-    assert.deepEqual(corrected, { ...emptyPulse, sys:99, updatedAt:corrected.updatedAt })
-    expected.set(corrected.id, corrected)
-    await persisted()
+    await digits('98104', editor)
+    await ready(false, editor)
+    await cancelEdit(corrected)
+
+    await beginEdit(corrected, true)
+    // Retyping both pressures must not silently erase the recorded pulse.
+    await digits('166104', editor)
+    await ready(false, editor)
+    await capture('editor-bp-await-pulse')
+    await hit(button(editor, 'Без пульса'))
+    await ready(true, editor)
+    await hit(button(editor, 'Вернуть'))
+    await checkValues(editor, corrected)
+    await digits('166104102', editor)
+    await checkValues(editor, { kind:'bp', sys:166, dia:104, bpm:102 })
+    await ready(true, editor)
+    await capture('editor-bp-replace')
+    await hit(button(editor, 'Без пульса'))
+    const finalBp = await applyEdit(corrected, { sys:166, dia:104, bpm:null })
+    await page.evaluate(() => window.scrollTo({ top:0, behavior:'instant' }))
     await digits('9864105')
     await pressure(98,64,105)
     await digits('1288272')
@@ -304,6 +460,7 @@ async function exercise({ width, height, touch, theme, scale }) {
     await hit(bp.locator('[data-hand=left]'))
     await open('glucose', glucose)
     await checkReach(glucose, 'before glucose')
+    let finalGlucose
     // Independent expectations: a trailing zero is part of the display,
     // even though IndexedDB stores 5,0 as the number 5.
     for (const [typed, mmol] of [
@@ -324,7 +481,27 @@ async function exercise({ width, height, touch, theme, scale }) {
         assert.equal(await glucose.locator('.oe-assessment').count(), 0)
         assert.doesNotMatch(await glucose.innerText(), /очень низкий сахар/i)
       }
-      await remember(glucose, { kind:'glucose', mmol, context:'after-meal' })
+      const saved = await remember(glucose, { kind:'glucose', mmol, context:'after-meal' })
+      if (typed === '56') {
+        await beginEdit(saved)
+        await digits('501', editor)
+        await ready(false, editor)
+        await hit(editor.locator('[data-meal=night]'))
+        await cancelEdit(saved)
+        await beginEdit(saved)
+        await digits('123', editor)
+        await hit(editor.locator('[data-meal=before-meal]'))
+        const details = await changeDetails('glucose', '09:19', 'Перед завтраком')
+        await capture('editor-glucose-auto')
+        const changed = await applyEdit(saved, { mmol:12.3, context:'before-meal', ...details })
+        await beginEdit(changed, true)
+        await hit(editor.locator('[data-field=mmol]'))
+        await digits('5,8', editor)
+        await hit(editor.locator('[data-meal=fasting]'))
+        await capture('editor-glucose-manual')
+        finalGlucose = await applyEdit(changed, { mmol:5.8, context:'fasting' })
+        await page.evaluate(() => window.scrollTo({ top:0, behavior:'instant' }))
+      }
       if (typed === '123') await capture('glucose-receipt')
       if (typed === '12') assert.match(await receipt.innerText(), /очень низкий сахар/i)
     }
@@ -365,7 +542,10 @@ async function exercise({ width, height, touch, theme, scale }) {
     await ready(false)
     assert.equal(await receipt.count(), 0, 'Receipt exposed to another owner')
     await digits('9762')
-    await pressure(97,62,null,true)
+    const otherOwner = await pressure(97,62,null,true)
+    await beginEdit(otherOwner)
+    await digits('966299', editor)
+    await applyEdit(otherOwner, { sys:96, bpm:99 })
     await person('Борис','Анна')
     await ready(true)
     await hit(bp.locator('[data-hand=right]'))
@@ -376,6 +556,7 @@ async function exercise({ width, height, touch, theme, scale }) {
     await persisted()
     await open('bp',bp)
     await ready(false)
+    await checkHistory(finalBp)
     if (width === 390) {
       await digits('9863')
       await style('Ритм','rhythm')
@@ -392,6 +573,21 @@ async function exercise({ width, height, touch, theme, scale }) {
       // Changing styles cannot silently confirm a partial number or discard a digit.
       await digits('220201')
       await style('Ритм','rhythm')
+      // The other styles still use text fields, including pasted fractions.
+      await hit(historyRow(finalBp).locator('button.row-edit'))
+      const legacy = page.locator('form.editrow')
+      const pulse = legacy.getByLabel('Пульс', {exact:true})
+      assert.equal(await pulse.inputValue(), '')
+      await pulse.fill('7')
+      await hit(button(legacy,'Сохранить'))
+      await legacy.getByRole('alert').filter({ hasText:/пульс/i }).waitFor()
+      await pulse.fill('')
+      await legacy.getByLabel('Верхнее',{exact:true}).fill('168.4')
+      await hit(button(legacy,'Сохранить'))
+      await legacy.getByRole('alert').filter({ hasText:'целое число' }).waitFor()
+      await hit(button(legacy,'Отмена'))
+      await legacy.waitFor({ state:'hidden' })
+      await page.evaluate(() => window.scrollTo({ top:0, behavior:'instant' }))
       await hit(save(bp))
       await bp.getByText(/незавершённое число/).first().waitFor()
       await persisted()
@@ -463,17 +659,56 @@ async function exercise({ width, height, touch, theme, scale }) {
       }
       await persisted()
     }
+    // A competing edit in the same millisecond must survive a stale form.
+    // The failed save must also leave the user's correction open for review.
+    await reloadPressure()
+    await beginEdit(finalBp, true)
+    await hit(editor.locator('[data-field=sys]'))
+    await digits('169', editor)
+    await ready(true, editor)
+    const remote = await secondWriter(finalBp, { sys:171, note:'Обновление на втором экране' })
+    await hit(save(editor))
+    await editor.getByRole('alert').filter({ hasText:/Измерение изменилось/i }).first().waitFor()
+    await checkValues(editor, { ...finalBp, sys:169 })
+    await capture('editor-conflict')
+    await persisted()
+    await hit(button(editor, 'Отмена'))
+    await editor.waitFor({ state:'hidden' })
+    await reloadPressure()
+    await checkHistory(remote)
+    await beginEdit(remote, true)
+    await hit(button(editor, 'Удалить запись'))
+    const newer = await secondWriter(remote, { sys:172, note:'Поправка перед удалением' })
+    await hit(button(editor, 'Да, удалить'))
+    const conflict = editor.getByRole('alert').filter({ hasText:/Удаление отменено/i }).first()
+    await conflict.waitFor()
+    assert(await conflict.evaluate(el => !el.closest('[inert]')), 'Deletion error hidden by inert')
+    await capture('editor-delete-conflict')
+    await persisted()
+    await hit(button(editor, 'Отмена'))
+    await editor.waitFor({ state:'hidden' })
+    await reloadPressure()
+    await checkHistory(newer)
+    await removeAndUndo(newer)
+    await open('glucose', glucose)
+    await removeAndUndo(finalGlucose)
+    await page.reload()
+    await page.locator('.app[data-style=orbit]').waitFor()
+    await persisted()
     assert.deepEqual(errors, [])
     const added = expected.size - seeded
     assert.equal(added, 20)
-    console.log('OK · Orbit',width,theme,scale,touch?'touch':'mouse','·',added,'new readings, auto/manual decimal, ambiguity, edit, null pulse, profiles and IndexedDB reload')
+    console.log('OK · Orbit',width,theme,scale,touch?'touch':'mouse','·',added,'new readings, 5 receipt/list edits, stale edit/delete blocked, 2 delete/undo, auto/manual decimal, ambiguity, null pulse, profiles and IndexedDB reload')
   } catch (error) {
     await capture('error').catch(()=>{})
-    console.error(width+' · '+page.url(), await page.locator('form[data-measure-entry]').allInnerTexts().catch(()=>[]))
+    console.error(width+' · '+page.url(), await page.locator('form[data-measure-entry],dialog[open].oe-editor').allInnerTexts().catch(()=>[]))
     throw error
   } finally { await context.close() }
 }
 
 try {
-  for (const profile of profiles) await exercise(profile)
+  const width = Number(process.env.ORBIT_ENTRY_WIDTH ?? 0)
+  const selected = profiles.filter(p => !width || p.width === width)
+  assert(selected.length, 'Unknown ORBIT_ENTRY_WIDTH')
+  for (const profile of selected) await exercise(profile)
 } finally { await browser.close() }

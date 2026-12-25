@@ -7,6 +7,8 @@ import { invalidateOnlineIdentity, useOnline } from './online/useOnline'
 import { OnlinePanel, OnlineSummary } from './ui/OnlinePanel'
 import { MMOL_PER_MG_DL } from './cgm/metrics'
 import { OrbitBar } from './ui/OrbitBar'
+import { OrbitEditor } from './orbit/OrbitEditor'
+import { OrbitEditContext } from './ui/EditRow'
 import { OrbitHome } from './orbit/Home'
 import { useMeasurementNavigation } from './ui/useMeasurementNavigation'
 import { momentOf } from './logic/days'
@@ -688,17 +690,22 @@ export default function App() {
    */
   const handleUpdate = useCallback(
     async (next: Measurement, expected: Measurement) => {
+      const owner = settings.activePerson
+      if (!owner || settingsRef.current.activePerson !== owner || (expected.person && expected.person !== owner)) {
+        throw new ProfileChangedError()
+      }
       const committed = { ...next, updatedAt: Date.now() }
       try {
-        await putMeasurements([committed], false, true, expected)
+        await putMeasurements([committed], false, true, expected, owner)
         setSaveFailed(null)
       } catch (caught) {
         setSaveFailed(caught instanceof Error ? caught.message : String(caught))
+        await refresh().catch(() => undefined)
         throw caught
       }
       await afterMeasurement(rows => rows.map(row => row.id === next.id ? committed : row).sort((a, b) => a.ts - b.ts))
     },
-    [afterMeasurement],
+    [afterMeasurement, refresh, settings.activePerson],
   )
 
   const handleUndo = useCallback(async () => {
@@ -1490,6 +1497,20 @@ export default function App() {
       ),
     [measurements, deviceUser, person],
   )
+  const [correction, setCorrection] = useState<{
+    reading: Measurement; owner: string; route: string; deletable: boolean
+  } | null>(null)
+  const activeCorrection = orbit && correction && correction.owner === person?.id &&
+    correction.route === pathOf(stack) ? correction : null
+  useEffect(() => {
+    if (correction && !activeCorrection) setCorrection(null)
+  }, [correction, activeCorrection])
+  function openOrbitEdit(reading: Measurement, deletable = false) {
+    if (orbit && person && mine.includes(reading)) {
+      setCorrection({ reading, owner: person.id, route: pathOf(stack), deletable })
+    }
+  }
+
   const bpAll = useMemo(() => mine.filter(isBp), [mine])
   const pressurePlan = measurePlanOf(person, settings)
   const pressureToday = pressurePlan ? courseToday(pressurePlan, bpAll.map(reading => reading.ts), минута) : null
@@ -1766,7 +1787,8 @@ export default function App() {
   const Body = orbit ? 'div' : Fragment
   const openSettingsPage = (sub: Subscreen) => setStack([...rootStack('settings'), { kind: 'sub', sub }])
   const openDiaryRoute = (route: string) => {
-    if (route === 'intake' || route === 'overview') setReminderDay(null)
+    if (route === 'intake') setReminderDay(startOfDay(Date.now()))
+    if (route === 'overview') setReminderDay(null)
     setTab(route as TabKey)
   }
   const cancelMeal = (id: string) => updateSettings(prev => ({ ...prev,
@@ -1809,6 +1831,7 @@ export default function App() {
       </header>
 
       )}
+      <OrbitEditContext.Provider value={orbit ? openOrbitEdit : null}>
       <Body {...(orbit ? { className: 'orbit-body', 'data-page': tab } : {})}>
       {concept && !orbit && stack.length === 1 && (tab === 'overview' || tab === 'cabinet') && <ConceptPageHeading
         title={ROUTE_LABELS[tab]} style={settings.interfaceStyle as 'journal' | 'rhythm' | 'clear'} now={минута}
@@ -2192,6 +2215,8 @@ export default function App() {
               openMeasurement(shortcut)
             }}
             onMark={(id, planned, undo) => handleMarkTaken(id, planned, undo, person.id)}
+            onOpenIntakeDay={day => { setReminderDay(day); setTab('intake') }}
+            onEditMeasurement={openOrbitEdit}
             onLinkGlucose={linkGlucoseTimer}
             onMealTimer={handleManualMealTimer} onCancelMeal={cancelMeal}
             onOpen={openDiaryRoute}
@@ -2466,6 +2491,11 @@ export default function App() {
       )}
 
       </Body>
+      </OrbitEditContext.Provider>
+      {activeCorrection && <OrbitEditor reading={activeCorrection.reading} owner={profileName}
+        onClose={() => setCorrection(current => current === activeCorrection ? null : current)}
+        onSave={handleUpdate}
+        onDelete={activeCorrection.deletable ? handleDelete : undefined} />}
 
       {/* Курс лежит поверх всего приложения и сам переключает разделы: он
           объясняет настоящие кнопки, а не картинки с ними. */}

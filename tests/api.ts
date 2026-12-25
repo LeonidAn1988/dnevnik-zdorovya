@@ -8,7 +8,7 @@
 
 export { parseRecord } from '../src/ble/hem6232t'
 export { measurementTime } from '../src/logic/when'
-export { emptyOrbitInput, orbitKey, orbitFocus, orbitTarget, orbitAmbiguous, orbitStatus } from '../src/logic/orbitEntry'
+export { orbitOriginal, orbitCorrectionKey, orbitCorrectionStatus, emptyOrbitInput, orbitKey, orbitFocus, orbitTarget, orbitAmbiguous, orbitStatus } from '../src/logic/orbitEntry'
 export { parseJugglucoStream } from '../src/cgm/juggluco'
 export { selectCgmSlots, summarizeCgm, CGM_METRICS_VERSION } from '../src/cgm/metrics'
 export { cgmCsv, cgmDayInput, cgmTrace, cgmWindow } from '../src/cgm/report'

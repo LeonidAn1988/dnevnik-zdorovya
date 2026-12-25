@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { measurementTime, emptyOrbitInput, orbitKey, orbitFocus, orbitTarget, orbitAmbiguous, orbitStatus } from './build/api.mjs'
+import { orbitOriginal, orbitCorrectionKey, orbitCorrectionStatus, measurementTime, emptyOrbitInput, orbitKey, orbitFocus, orbitTarget, orbitAmbiguous, orbitStatus } from './build/api.mjs'
 
 const blank = () => emptyOrbitInput('bp')
 const valid = state => orbitStatus(state).valid
@@ -130,6 +130,64 @@ function glucoseEntry() {
   console.log('  ok   Лишние знаки, возврат через автоматическую запятую, замена числа и сброс')
 }
 
+function corrections() {
+  const bp = (sys, dia, bpm) => Object.freeze(orbitOriginal({ kind:'bp', sys, dia, bpm }))
+  const glucose = mmol => Object.freeze(orbitOriginal({ kind:'glucose', mmol }))
+  const change = (initial, keys, state = initial) => [...keys].reduce((s,k) => orbitCorrectionKey(s, initial, k), state)
+  const replace = (initial, field, keys) => change(initial, keys, { ...orbitFocus(initial, field), single:true })
+  const valid = (initial, state) => orbitCorrectionStatus(state, initial).valid
+  const base = bp(128,82,72)
+  const pair = change(base, '9863')
+  assert.deepEqual(values(pair), ['98','63',''])
+  assert(!valid(base, pair), 'Нельзя убрать старый пульс незаметно')
+  const omitted = orbitCorrectionKey(pair, base, 'noPulse')
+  assert(valid(base, omitted))
+  assert(!valid(base, change(base, '7', omitted)))
+  assert(!valid(base, change(base, ['7','back'], omitted)))
+  const fork = change(base, '220201')
+  assert(!valid(base, fork))
+  assert.equal(orbitCorrectionKey(fork, base, 'noPulse'), fork)
+  for (const [choice, wanted] of [['first', ['220','20','120']], ['third', ['220','201','20']]]) {
+    const next = change(base, [choice, '2', '0'], fork)
+    assert(valid(base, next))
+    assert.deepEqual(values(next), wanted)
+  }
+  for (const pulse of [null, 20, 72, 100, 250]) {
+    const old = bp(260, 100, pulse)
+    for (let n = 20; n <= 250; n++) {
+      const next = replace(old,'dia',String(n))
+      assert(valid(old, next))
+      assert.deepEqual(values(next), ['260',String(n),String(pulse ?? '')])
+    }
+    assert(!valid(old, replace(old, 'dia', '701')), 'Лишняя цифра попала в пульс')
+    assert(!valid(old, replace(old, 'sys', '98')))
+    assert(!valid(old, replace(old, 'bpm', '7')))
+    assert.deepEqual(values(replace(old,'bpm','250')), ['260','100','250'])
+  }
+  const old = bp(96, 62, 18)
+  assert(valid(old, replace(old,'sys','98')), 'Чужое поле старой записи прибора изменилось')
+  assert(!valid(old, replace(old,'bpm','19')))
+  for (let n = 6; n <= 500; n++) {
+    const text = String(n).padStart(2, '0')
+    const before = glucose(n/10)
+    const display = text.slice(0,-1)+','+text.slice(-1)
+    assert.equal(before.mmol, display)
+    assert.equal(before.glucoseKeys, text)
+    const after = change(glucose(5.6), text)
+    assert.equal(after.mmol, display)
+    assert(valid(before,after))
+  }
+  assert.equal(change(glucose(12), ['back']).mmol, '1,2')
+  const precise = glucose(5.678)
+  assert.equal(precise.mmol, '5,678')
+  assert(valid(precise, precise))
+  assert.equal(change(precise, '56').mmol, '5,6')
+  for (const bad of ['5','00','05','501','12,','3.14','1e2','-56','1,,2']) {
+    assert(!valid(precise, change(precise, bad)), bad)
+  }
+  console.log('  ok   Правка «Подряд» · 495 показаний сахара, 1155 замен нижнего, старые показания и защита пульса')
+}
+
 export function run() {
   const now = new Date(2026, 9, 15, 13, 30, 45).getTime()
   assert.equal(measurementTime('2026-10-15T13:30', now), now - 45000)
@@ -188,6 +246,7 @@ export function run() {
   console.log('  ok   Замена одного поля, возврат через границу и защита от лишней цифры')
 
   glucoseEntry()
+  corrections()
   combinations()
   return 0
 }

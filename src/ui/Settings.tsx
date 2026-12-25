@@ -83,6 +83,10 @@ type Общее = {
 function DisplayScreen({ settings, onPatch, onBack }: Общее & { onBack: () => void }) {
   const видимые = visibleSections(settings)
   const заперт = lockedSection(settings)
+  const orbit = settings.interfaceStyle === 'orbit'
+  const sections = SECTIONS.map(item => orbit && item.key === 'overview'
+    ? { ...item, title: 'Сегодня', hint: 'план на день и записи за прошлые даты' }
+    : item)
 
   return (
     <div className="stack">
@@ -94,6 +98,12 @@ function DisplayScreen({ settings, onPatch, onBack }: Общее & { onBack: () 
         </div>
 
         <AppearanceChooser value={settings.interfaceStyle} onApply={interfaceStyle => onPatch({ interfaceStyle })} />
+        {orbit && !settings.sections.overview && <div className="stack">
+          <p>Раздел «Сегодня» скрыт. В нём можно открыть весь день и посмотреть записи за прошлые даты.</p>
+          <button type="button" className="btn" onClick={() => onPatch(toggleSection(settings, 'overview', true))}>
+            Показать «Сегодня»
+          </button>
+        </div>}
         <details open={!isConceptStyle(settings.interfaceStyle)} className="appearance-legacy">
           <summary>Прежние режимы интерфейса</summary>
           <DisplayPresets settings={settings} onPatch={onPatch} />
@@ -144,7 +154,7 @@ function DisplayScreen({ settings, onPatch, onBack }: Общее & { onBack: () 
           <summary>Что показывать внизу — {describeSections(settings)}</summary>
 
           <div className="stack" style={{ gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
-            {SECTIONS.map((item) => (
+            {sections.map((item) => (
               <label className="optrow__label" key={item.key}>
                 <input
                   type="checkbox"
@@ -174,7 +184,7 @@ function DisplayScreen({ settings, onPatch, onBack }: Общее & { onBack: () 
             <div className="segmented segmented--chips" role="group" aria-label="Стартовый экран">
               {видимые.map((key) => (
                 <button key={key} aria-pressed={settings.startTab === key} onClick={() => onPatch({ startTab: key })}>
-                  {SECTIONS.find((item) => item.key === key)?.title ?? 'Сахар'}
+                  {sections.find((item) => item.key === key)?.title ?? 'Сахар'}
                 </button>
               ))}
             </div>

@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useContext, useState, type ReactNode } from 'react'
 import { isBp, type Measurement } from '../types'
-import { BpEditor, GlucoseEditor } from './EditRow'
+import { BpEditor, GlucoseEditor, OrbitEditContext } from './EditRow'
 import { Banner } from './bits'
 import { registerBackLayer } from './backLayers'
 
@@ -19,6 +19,7 @@ export function ReadingReceipt({
   tone: 'good' | 'info'
   children: ReactNode
 }) {
+  const orbitEdit = useContext(OrbitEditContext)
   const [editing, setEditing] = useState(false)
   const region = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -42,7 +43,8 @@ export function ReadingReceipt({
         <div>{owner && <strong>{owner} · </strong>}{date.format(reading.ts)}</div>
         {children}
       </div>
-      {onCorrect && !editing && <button className="btn" type="button" onClick={() => setEditing(true)}>Исправить запись</button>}
+      {onCorrect && !editing && <button className="btn" type="button" aria-haspopup={orbitEdit ? 'dialog' : undefined}
+        onClick={() => orbitEdit ? orbitEdit(reading) : setEditing(true)}>Исправить запись</button>}
     </Banner>
     {editing && (isBp(reading)
       ? <BpEditor reading={reading} onCancel={cancel} onSave={save} />

@@ -51,7 +51,8 @@ async function diary(page, patch) {
         rows[table] = await read(db.transaction(table).objectStore(table).getAll())
       }
       const { interfaceStyle, activePerson, textScale, density, theme, trackGlucose, remindersOn } = settings
-      return { rows, interfaceStyle, activePerson, textScale, density, theme, trackGlucose, remindersOn }
+      return { rows, interfaceStyle, activePerson, textScale, density, theme, trackGlucose, remindersOn,
+        sections:settings.sections, startTab:settings.startTab }
     } finally {
       db.close()
     }
@@ -227,6 +228,27 @@ try {
       'ok ' + width + ' · ' + titles[original] + ' ↔ Орбита · просмотр, темы, контраст, данные, перезапуск'
     )
   }
+  // Switching appearance must respect a hidden overview and offer a way to restore it.
+  const hidden = await open(320)
+  await seed(hidden, FROZEN)
+  const originalSettings = await diary(hidden)
+  await diary(hidden, { interfaceStyle: 'orbit', guideOffered: true, textScale:'xlarge', startTab:'intake',
+    sections: { ...originalSettings.sections, overview:false, intake:true, bp:false } })
+  await hidden.reload()
+  await settleAny(hidden)
+  assert.equal(await hidden.locator('.orb-nav [data-group=today]').first().innerText(), 'Приём')
+  await button(hidden, 'Настройки').first().click()
+  await hidden.locator('.pill__open').filter({ hasText: 'Текст и оформление' }).click()
+  await button(hidden, 'Показать «Сегодня»').click()
+  await hidden.locator('.orb-nav [data-group=today]').filter({hasText:'Сегодня'}).first().click()
+  await button(hidden, 'Весь день').click()
+  await hidden.locator('[data-orbit-day]').waitFor()
+  const restored = await diary(hidden)
+  assert.equal(restored.sections.overview, true)
+  assert.equal(restored.sections.bp, false)
+  assert.equal(restored.startTab, 'intake')
+  await hidden.close()
+  console.log('ok 320 · скрытый раздел «Сегодня» и возврат календаря')
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

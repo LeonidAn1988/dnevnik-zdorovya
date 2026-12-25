@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { createContext, useState } from 'react'
 import { GLUCOSE_CONTEXT_LABELS, type BpReading, type GlucoseContext, type GlucoseReading, type Measurement, GLUCOSE_CONTEXT_ORDER, GLUCOSE_CONTEXT_SHORT } from '../types'
 import { NumberField } from './NumberField'
 import { Banner } from './bits'
 import { measurementTime, toLocalInput } from '../logic/when'
 import { inRange, validGlucose } from '../logic/orbitEntry'
+
+export const OrbitEditContext = createContext<((reading: Measurement, deletable?: boolean) => void) | null>(null)
 
 /**
  * Правка записи прямо в списке.
@@ -15,7 +17,7 @@ import { inRange, validGlucose } from '../logic/orbitEntry'
 
 // И правку, и удаление сверяем со снимком на момент открытия формы.
 // После обновления списка reading с тем же id уже может быть другим.
-function useEditorState<T extends Measurement>(reading: T, onDelete?: (original: T) => Promise<void>) {
+export function useEditorState<T extends Measurement>(reading: T, onDelete?: (original: T) => Promise<void>) {
   const [original] = useState(reading)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)

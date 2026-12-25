@@ -269,9 +269,10 @@ export function describePerson(person: Person, общиеЧасы: Settings['int
 }
 
 /** Что скрыто из нижней строки — для свёрнутого «Что показывать внизу». */
-export function describeSections(settings: Pick<Settings, 'sections'>): string {
+export function describeSections(settings: Pick<Settings, 'sections' | 'interfaceStyle'>): string {
   const скрытые = SECTIONS.filter((item) => !settings.sections[item.key])
   if (скрытые.length === 0) return 'показаны все'
+  if (скрытые.length === 1 && скрытые[0].key === 'overview' && settings.interfaceStyle === 'orbit') return 'скрыт раздел «Сегодня»'
   if (скрытые.length === 1) return `скрыт раздел «${скрытые[0].title}»`
   return `скрыто ${скрытые.length} ${plural(скрытые.length, 'раздел', 'раздела', 'разделов')}`
 }

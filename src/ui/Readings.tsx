@@ -1,8 +1,8 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useContext, useState } from 'react'
 import type { BpReading } from '../types'
 import { CategoryBadge } from './bits'
 import { SCALE_NOTE } from '../logic/disclaimer'
-import { BpEditor } from './EditRow'
+import { BpEditor, OrbitEditContext } from './EditRow'
 import { PencilIcon } from './icons'
 
 const DATE_TIME = new Intl.DateTimeFormat('ru-RU', {
@@ -35,6 +35,7 @@ export function Readings({
   onDelete?: (original: BpReading) => Promise<void>
   onUpdate?: (reading: BpReading, expected: BpReading) => Promise<void>
 }) {
+  const orbitEdit = useContext(OrbitEditContext)
   const [editingId, setEditingId] = useState<string | null>(null)
 
   if (readings.length === 0) {
@@ -96,8 +97,9 @@ export function Readings({
                             className="row-edit"
                             title="Изменить измерение"
                             aria-label={`Изменить измерение от ${DATE_TIME.format(reading.ts)}`}
-                            aria-expanded={editing}
-                            onClick={() => setEditingId(editing ? null : reading.id)}
+                            aria-haspopup={orbitEdit ? 'dialog' : undefined}
+                            aria-expanded={orbitEdit ? undefined : editing}
+                            onClick={() => orbitEdit ? orbitEdit(reading, !!onDelete) : setEditingId(editing ? null : reading.id)}
                           >
                             <PencilIcon />
                           </button>

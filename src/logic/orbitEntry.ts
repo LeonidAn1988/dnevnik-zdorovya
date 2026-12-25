@@ -1,3 +1,5 @@
+import type { Measurement } from '../types'
+
 /** Цифры переписываются с прибора. Паузы, предыдущие измерения и значения
  * соседних профилей не участвуют в выборе границы между числами. */
 export type OrbitField = 'sys' | 'dia' | 'bpm' | 'mmol'
@@ -16,6 +18,9 @@ export interface OrbitInput extends OrbitValues {
   reject: OrbitField | null
   /** Цифра, которая может завершить нижнее или начать пульс. */
   fork: string
+  /** При точечной правке не переходить к соседнему числу. */
+  single?: boolean
+  omitPulse?: boolean
 }
 
 export function emptyOrbitInput(kind: OrbitKind): OrbitInput {
@@ -72,7 +77,7 @@ function canFinishLower(s: OrbitInput, n: number): boolean {
 /** У 220/20 следующая цифра может относиться к любому из двух полей.
  * Человек может сразу нажать «Пульс» или записать пару без пульса. */
 export function orbitAmbiguous(s: OrbitInput): boolean {
-  return s.kind === 'bp' && s.focus === 'dia' && !s.replace && !s.reject && !s.fork &&
+  return !s.single && s.kind === 'bp' && s.focus === 'dia' && !s.replace && !s.reject && !s.fork &&
     !s.bpm && s.dia.length === 2 && inRange('dia', s.dia) && canFinishLower(s, Number(s.dia) * 10)
 }
 
@@ -80,7 +85,7 @@ export function orbitAmbiguous(s: OrbitInput): boolean {
  * В частности, верхнее 40–99 не может быть началом числа 100–300. */
 export function orbitTarget(s: OrbitInput): OrbitField {
   if (s.kind === 'gl') return 'mmol'
-  if (s.replace || s.reject || s.fork) return s.focus
+  if (s.single || s.replace || s.reject || s.fork) return s.focus
   if (s.focus === 'sys' && !s.dia && inRange('sys', s.sys)) return 'dia'
   if (s.focus === 'dia' && !s.bpm && inRange('dia', s.dia) &&
       Number(s.dia) < Number(s.sys) && !orbitAmbiguous(s)) return 'bpm'
@@ -97,6 +102,7 @@ function back(s: OrbitInput): OrbitInput {
   if (s.reject || s.fork) return { ...s, reject: null, fork: '', replace: false }
   if (s.kind === 'gl') return glucoseInput(s, 'back')
   // На границе удаляем ровно одну цифру из предыдущего поля.
+  if (s.single && !s[s.focus]) return s
   let k = s.focus
   if (k === 'bpm' && !s.bpm) k = 'dia'
   if (k === 'dia' && !s.dia) k = 'sys'
@@ -166,4 +172,54 @@ export function orbitStatus(s: OrbitInput): { valid: boolean; message: string; e
   if (Number(s.dia) >= Number(s.sys)) return pending('Нижнее должно быть меньше верхнего', true)
   if (orbitAmbiguous(s)) return complete('Ещё цифра нижнего или кнопка «Пульс»')
   return complete(s.bpm ? 'Сверьте с прибором' : 'Можно записать без пульса')
+}
+
+
+/** Сохраняем точность импорта. Целое 12 из базы — 12,0, а не нажатия «12». */
+export function orbitOriginal(row: Measurement): OrbitInput {
+  if (row.kind === 'bp') return {
+    ...emptyOrbitInput('bp'), sys: String(row.sys), dia: String(row.dia), bpm: String(row.bpm ?? ''),
+    focus: row.bpm == null ? 'dia' : 'bpm',
+  }
+  const mmol = String(row.mmol).replace('.', ',') + (Number.isInteger(row.mmol) ? ',0' : '')
+  return { ...emptyOrbitInput('gl'), mmol, glucoseKeys: validGlucose(mmol) ? mmol.replace(',', '') : '' }
+}
+
+export function orbitCorrectionKey(s: OrbitInput, original: OrbitInput, key: string): OrbitInput {
+  if (key === 'noPulse') {
+    if (!canOmitPulse(s, original)) return s
+    return { ...s, bpm: '', omitPulse: true, focus: 'bpm', single: true, reject: null, replace: false }
+  }
+  // Набор с ходу заменяет всю строку. Тап по числу включает точечную правку.
+  if (s === original && /^[0-9.,]$/.test(key)) return orbitKey(emptyOrbitInput(s.kind), key)
+  const next = orbitKey(s, key)
+  return next.omitPulse && next.bpm ? { ...next, omitPulse: false } : next
+}
+
+export function canOmitPulse(s: OrbitInput, original: OrbitInput): boolean {
+  if (s.kind !== 'bp' || s.fork || s.reject && s.reject !== 'bpm' || s.replace && s.focus !== 'bpm') return false
+  return !!s.bpm || s.reject === 'bpm' || !!(original.bpm && !s.omitPulse && s.sys && s.dia)
+}
+
+export function orbitCorrectionStatus(s: OrbitInput, original: OrbitInput): ReturnType<typeof orbitStatus> {
+  const status = orbitStatus(s)
+  if (s.reject || s.replace || s.fork) return status
+  if (s === original) return complete('Введите заново или нажмите на число')
+  // Старые данные с прибора можно снабдить заметкой без округления или
+  // подгонки неизменённых полей под ограничения ручного ввода.
+  if (s.kind === 'gl') {
+    if (s.glucoseKeys.length === 1) return status
+    return s.mmol === original.mmol ? complete('Сверьте с прибором') : status
+  }
+  if (s.sys !== original.sys || s.dia !== original.dia) {
+    if (Number(s.dia) >= Number(s.sys)) return status
+    for (const k of ['sys', 'dia'] as const) {
+      if (s[k] !== original[k] && !inRange(k, s[k])) return status
+    }
+  }
+  if (s.bpm && s.bpm !== original.bpm && !inRange('bpm', s.bpm)) return status
+  if (!s.bpm && original.bpm) return s.omitPulse
+    ? complete('Сохранится без пульса')
+    : pending('Введите пульс или нажмите «Без пульса»')
+  return status.valid ? status : complete('Сверьте с прибором')
 }

@@ -296,21 +296,19 @@ export function Intake({
   const [collapseAllSignal, setCollapseAllSignal] = useState(0)
   const [collapseAllParts, setCollapseAllParts] = useState<DayPart[]>([])
 
-  // День из уведомления главнее текущего выбора: человек только что нажал
-  // «Принял» именно на нём.
-  useEffect(() => {
+  // Дата из журнала или уведомления важнее прошлого выбора в этом профиле.
+  useLayoutEffect(() => {
     if (openDay !== null) setSelected(openDay)
-  }, [openDay])
+  }, [openDay, setSelected])
 
   // Уйдя листать прошлую неделю, вернуться к сегодняшнему дню человек будет
   // именно нажатием на вкладку — искать «Сегодня» в ленте из шести десятков
   // дней он не станет.
-  const first = useRef(true)
+  const lastRoot = useRef(toRoot)
   useEffect(() => {
-    if (first.current) {
-      first.current = false
-      return
-    }
+    // Повторная установка эффектов при открытии не означает клик по вкладке.
+    if (lastRoot.current === toRoot) return
+    lastRoot.current = toRoot
     setSelected(Date.now())
   }, [toRoot])
 

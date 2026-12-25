@@ -2091,7 +2091,7 @@ export default function App() {
               пока некуда» и кнопку «Назначить кнопку прибора», которая вела в
               тупик — свободных кнопок не было. Записать 120/80 с клавиатуры
               тонометр не нужен. */}
-          <Entry owner={profileName} readings={bpAll} onCorrect={handleUpdate} key={person?.id ?? 'none'} draftKey={person?.id ?? 'none'} user={deviceUser} onAdd={reading => handleAdd(reading, person?.id)} />
+          <Entry orbit={orbit} owner={profileName} readings={bpAll} onCorrect={handleUpdate} key={person?.id ?? 'none'} draftKey={person?.id ?? 'none'} user={deviceUser} onAdd={reading => handleAdd(reading, person?.id)} />
           {deviceUser === null && (
             <Banner tone="info">
               <b>Выгрузка с прибора этому человеку недоступна.</b>
@@ -2145,7 +2145,7 @@ export default function App() {
           {/* Запись сахара кнопки на тонометре не требует и не требовала:
               глюкометр к ней отношения не имеет вовсе. Форма показывается
               всем — как и на «Давлении». */}
-          <GlucoseEntry owner={profileName} readings={glucoseAll} onCorrect={handleUpdate} key={person?.id ?? 'none'} draftKey={person?.id ?? 'none'} user={deviceUser} targets={glucoseTargets} initialContext={glucoseReminderHint === person?.id ? 'after-meal' : undefined} onAdd={async reading => { await handleAdd(reading, person?.id); setGlucoseReminderHint(null) }} />
+          <GlucoseEntry orbit={orbit} owner={profileName} readings={glucoseAll} onCorrect={handleUpdate} key={person?.id ?? 'none'} draftKey={person?.id ?? 'none'} user={deviceUser} targets={glucoseTargets} initialContext={glucoseReminderHint === person?.id ? 'after-meal' : undefined} onAdd={async reading => { await handleAdd(reading, person?.id); setGlucoseReminderHint(null) }} />
           {undoBanner}
           {person && <CgmDemoEntry key={`demo:${person.id}`} person={person.id} profileName={profileName} />}
           <GlucoseTimerControl timers={validGlucoseTimers.filter(t => t.person === settings.activePerson)} onStart={handleGlucoseTimer} onCancel={id => updateSettings(prev => ({...prev, glucoseTimers: (prev.glucoseTimers ?? []).map(t => t.id === id ? {...t,cancelledAt:Date.now()} : t)}))} />

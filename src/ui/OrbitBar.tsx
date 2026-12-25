@@ -185,6 +185,7 @@ export function OrbitBar({ route, routes, path, person, choice, unread, onRoute,
       ))}
     </nav>
   )
+  const measurement = route === 'bp' || route === 'glucose'
   const last = path.split('/').at(-1)!
   const sky = daySky(new Date().getHours() + new Date().getMinutes() / 60)
   const compact = group === 'more' ? ['settings', 'sync', 'guide'] : local
@@ -237,10 +238,10 @@ export function OrbitBar({ route, routes, path, person, choice, unread, onRoute,
         </div>
       )}
       {route !== 'overview' && (
-        <div className="orb-scenery no-print" data-tour="tools">
-          <div className="orb-range" style={sky.style}>
+        <div className={measurement ? "orb-scenery orb-scenery--entry no-print" : "orb-scenery no-print"} data-tour="tools">
+          {!measurement && <div className="orb-range" style={sky.style}>
             <Landscape sky={sky} panorama />
-          </div>
+          </div>}
           <h1>{title[last] ?? title[route]}</h1>
           {compact.length > 1 && route !== 'notifications' && (
             <nav aria-label="В разделе" className="orb-sections">

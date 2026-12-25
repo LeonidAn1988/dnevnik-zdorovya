@@ -31,6 +31,7 @@ execFileSync(
 )
 
 const suites = [
+  ['Орбита · ввод давления и сахара подряд', await import('./orbit-entry.test.mjs')],
   ['Аптечка, покупки и сроки годности', await import('./cabinet-integrity.test.mjs')],
   ['Сохранение настроек из нескольких вкладок', await import('./settings-transaction.test.mjs')],
   ['Изменение курса с проверкой исходной версии', await import('./course-transaction.test.mjs')],

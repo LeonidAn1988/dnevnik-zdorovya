@@ -15,6 +15,12 @@ export function toLocalInput(value: Date | number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** Обратное преобразование выявляет, например, пропущенный при переводе часов час. */
+export function measurementTime(value: string, now = Date.now()): number | null {
+  const ts = new Date(value).getTime()
+  return Number.isFinite(ts) && ts <= now && toLocalInput(ts) === value ? ts : null
+}
+
 /** «сегодня, 10:30» или «3 сентября, 10:30» — подпись кнопки выбора времени. */
 export function describeWhen(value: string): string {
   const date = new Date(value)

@@ -1,3 +1,6 @@
+import { OrbitEntry } from '../orbit/OrbitEntry'
+import { orbitStatus } from '../logic/orbitEntry'
+import { useEntryNumbers } from './useEntryNumbers'
 import { wheelSubmitError } from './WheelField'
 import type { Measurement } from '../types'
 import { ReadingReceipt } from './ReadingReceipt'
@@ -8,7 +11,7 @@ import { GLUCOSE_CONTEXT_LABELS, type GlucoseContext, type GlucoseReading, GLUCO
 import { classifyGlucose, glucoseAlertFor, glucoseCeiling, type GlucoseTargets } from '../logic/classify'
 import { ADVICE_NOTE, GLUCOSE_SCALE_NOTE } from '../logic/disclaimer'
 import type { GlucoseSummary } from '../logic/stats'
-import { describeWhen, toLocalInput } from '../logic/when'
+import { describeWhen, measurementTime, toLocalInput } from '../logic/when'
 import { Banner, Reveal } from './bits'
 import { ValueField } from './ValueField'
 import { GlucoseEditor } from './EditRow'
@@ -22,7 +25,6 @@ const DATE_TIME = new Intl.DateTimeFormat('ru-RU', {
   minute: '2-digit',
 })
 
-
 // ── ввод ───────────────────────────────────────────────────────────────────
 
 export function GlucoseEntry({
@@ -33,6 +35,7 @@ export function GlucoseEntry({
   readings,
   onCorrect,
   draftKey = 'local',
+  orbit = false,
   initialContext,
 }: {
   /** Кнопка на приборе. `null` — её нет, и запись пойдёт с нулём. */
@@ -43,10 +46,15 @@ export function GlucoseEntry({
   readings?: GlucoseReading[]
   onCorrect?: (reading: Measurement, expected: Measurement) => Promise<void>
   draftKey?: string
+  orbit?: boolean
   initialContext?: GlucoseContext
 }) {
   const whenLabelId = useId()
-  const [value, setValue] = useDraftState(`glucose:${draftKey}:value`, '')
+  const { input: draft, setInput, field, reset } = useEntryNumbers('gl', draftKey)
+  // В текстовом поле сохраняем разделитель пользователя, на клавиатуре «Орбиты» одна запятая.
+  const input = orbit && draft.mmol.includes('.') ? { ...draft, mmol: draft.mmol.replace('.', ',') } : draft
+  const value = input.mmol
+  const setValue = field('mmol')
   // The clock cannot tell whether someone has eaten. Only an explicit choice
   // (or a meal timer) supplies the context used by the averages and targets.
   const [choice, setContext] = useDraftState<GlucoseContext | null>(`glucose:${draftKey}:context`, null)
@@ -69,10 +77,9 @@ export function GlucoseEntry({
     setValue(next)
   }
 
-
   // Запятая как десятичный разделитель — так набирают на русской раскладке.
   const mmol = Number(value.replace(',', '.'))
-  const complete = Number.isFinite(mmol) && mmol > 0.5 && mmol <= 50
+  const complete = orbitStatus(input).valid
   const preview = complete && context ? classifyGlucose(mmol, context, targets) : null
   const warning = complete ? glucoseAlertFor(mmol, targets) : null
 
@@ -80,14 +87,21 @@ export function GlucoseEntry({
     event.preventDefault()
     // Второе нажатие, пока первое ещё пишется, заводило два одинаковых замера.
     if (busy) return
+    if (event.currentTarget.querySelector('dialog[open]')) return
+    if (orbit) {
+      const status = orbitStatus(input)
+      if (!status.valid) return setError(status.message)
+    } else if (input.fork || input.reject || input.replace) {
+      return setError('Исправьте незавершённое число или вернитесь к вводу в Орбите')
+    }
     const pending = wheelSubmitError(event.currentTarget)
     if (pending) return setError(pending)
     if (!complete) {
       valueRef.current?.focus()
-      return setError('Введите значение в ммоль/л — обычно это число от 2 до 25')
+      return setError('Введите значение от 0,6 до 50 ммоль/л с точностью до десятых')
     }
-    const ts = new Date(when).getTime()
-    if (!Number.isFinite(ts)) return setError('Проверьте дату и время')
+    const ts = measurementTime(when)
+    if (ts === null) return setError('Проверьте дату и время замера')
     if (!context) {
       contextRef.current?.querySelector('button')?.focus()
       return setError('Выберите момент замера: натощак, до еды, через 2 часа после еды, перед сном или ночью.')
@@ -97,7 +111,7 @@ export function GlucoseEntry({
       kind: 'glucose',
       id: `m-${crypto.randomUUID()}`,
       ts,
-      mmol: Math.round(mmol * 10) / 10,
+      mmol,
       context,
       user: user ?? 0,
       source: 'manual',
@@ -114,7 +128,7 @@ export function GlucoseEntry({
 
     setError(null)
     setSaved(reading)
-    setValue('')
+    reset()
     setWhen(toLocalInput(new Date()))
     setHint(undefined)
     setContext(null)
@@ -133,92 +147,111 @@ export function GlucoseEntry({
       </div>
       <div className="muted">{GLUCOSE_SCALE_NOTE}</div>
     </ReadingReceipt>}
-    <form className="card" data-measure-entry="glucose" onSubmit={submit}>
+    <form className={orbit ? 'orbit-entry' : 'card'} data-measure-entry="glucose" onSubmit={submit}>
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-        <div className="card__head">
-          <h2 tabIndex={-1}>Записать сахар</h2>
-          {preview && (
-            <span className="badge badge--solid" style={{ ['--dot' as string]: preview.color }}>
-              <span className="badge__dot" />
-              {preview.label}
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid--pair grid--pair-wide">
-          <ValueField
-            label="Сахар"
-            unit="ммоль/л"
-            value={value}
-            onChange={enterValue}
-            placeholder="5,4"
-            min={1}
-            max={40}
-            start={5.5}
-            step={0.1}
-            decimals={1}
-            axis="x"
-            ariaSuffix="ммоль на литр"
-            inputRef={valueRef}
-            required
-          />
-          <div className="field">
-            <span id={whenLabelId}>Когда</span>
-            {editingWhen ? (
-              <input type="datetime-local" aria-labelledby={whenLabelId} value={when} autoFocus onChange={(e) => setWhen(e.target.value)} />
-            ) : (
-              <button type="button" className="btn" onClick={() => { if (!value.trim()) setWhen(toLocalInput(new Date())); setEditingWhen(true) }}>
-                {!value.trim() ? 'Сейчас' : describeWhen(when)}
-              </button>
+        {orbit ? <OrbitEntry input={input} when={when} fixedTime={editingWhen} error={error} busy={busy}
+          onChange={(next, restoring) => {
+            if (submitted) setSaved(null)
+            if (!value.trim() && !editingWhen && !restoring && next.mmol) {
+              setWhen(toLocalInput(Date.now()))
+            }
+            setError(null)
+            setInput(next)
+          }}
+          onTime={(time, fixed) => { setWhen(time); setEditingWhen(fixed); setError(null) }}
+          context={context} onContext={item => { setContext(item); setSaved(null); setError(null) }}
+        /> : <>
+          <div className="card__head">
+            <h2 tabIndex={-1}>Записать сахар</h2>
+            {preview && (
+              <span className="badge badge--solid" style={{ ['--dot' as string]: preview.color }}>
+                <span className="badge__dot" />
+                {preview.label}
+              </span>
             )}
           </div>
-        </div>
 
-        <fieldset ref={contextRef} className="chips" style={{ marginTop: 'var(--space-4)' }}>
-          <legend>Момент замера — от него зависит норма</legend>
-          {GLUCOSE_CONTEXT_ORDER.map((item) => (
-            <button
-              key={item}
-              type="button"
-              className="chip"
-              aria-pressed={context === item}
-              onClick={() => { setContext(item); setSaved(null); setError(null) }}
-            >
-              {GLUCOSE_CONTEXT_SHORT[item]}
+          <div className="grid grid--pair grid--pair-wide">
+            <ValueField
+              label="Сахар"
+              unit="ммоль/л"
+              value={value}
+              onChange={enterValue}
+              placeholder="5,4"
+              min={0.6}
+              max={50}
+              start={5.5}
+              step={0.1}
+              decimals={1}
+              axis="x"
+              ariaSuffix="ммоль на литр"
+              inputRef={valueRef}
+              required
+            />
+            <div className="field">
+              <span id={whenLabelId}>Когда</span>
+              {editingWhen ? (
+                <input type="datetime-local" aria-labelledby={whenLabelId} value={when} autoFocus onChange={(e) => setWhen(e.target.value)} />
+              ) : (
+                <button type="button" className="btn" onClick={() => { if (!value.trim()) setWhen(toLocalInput(new Date())); setEditingWhen(true) }}>
+                  {!value.trim() ? 'Сейчас' : describeWhen(when)}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <fieldset ref={contextRef} className="chips" style={{ marginTop: 'var(--space-4)' }}>
+            <legend>Момент замера — от него зависит норма</legend>
+            {GLUCOSE_CONTEXT_ORDER.map((item) => (
+              <button
+                key={item}
+                type="button"
+                className="chip"
+                aria-pressed={context === item}
+                onClick={() => { setContext(item); setSaved(null); setError(null) }}
+              >
+                {GLUCOSE_CONTEXT_SHORT[item]}
+              </button>
+            ))}
+          </fieldset>
+
+          <div className="muted" style={{ marginTop: 'var(--space-2)' }}>
+            {context && ceiling !== null
+              ? `${GLUCOSE_CONTEXT_LABELS[context]}: ваша цель — ниже ${десятичное(ceiling)} ммоль/л`
+              : 'Выберите момент замера. Время на часах не определяет, когда вы ели.'}
+          </div>
+
+          <Reveal open={error !== null}>
+            <div style={{ paddingTop: 'var(--space-3)' }} role="alert">
+              {error && <Banner tone="critical">{error}</Banner>}
+            </div>
+          </Reveal>
+
+          <div className="row form-actions" style={{ marginTop: 'var(--space-4)' }}>
+            <button className="btn btn--primary" type="submit" disabled={busy}>
+              {busy ? 'Сохранение…' : 'Добавить'}
             </button>
-          ))}
-      </fieldset>
+          </div>
+        </>}
+        {orbit && preview && <div className="oe-assessment">
+          <span className="badge badge--solid" style={{ ['--dot' as string]: preview.color }}>
+            <span className="badge__dot" />{preview.label}
+          </span>
+          {ceiling !== null && <span>Ваша цель — ниже {десятичное(ceiling)} ммоль/л</span>}
+        </div>}
 
-      <div className="muted" style={{ marginTop: 'var(--space-2)' }}>
-        {context && ceiling !== null
-          ? `${GLUCOSE_CONTEXT_LABELS[context]}: ваша цель — ниже ${десятичное(ceiling)} ммоль/л`
-          : 'Выберите момент замера. Время на часах не определяет, когда вы ели.'}
-      </div>
-
-      <Reveal open={error !== null}>
-        <div style={{ paddingTop: 'var(--space-3)' }} role="alert">
-          {error && <Banner tone="critical">{error}</Banner>}
-        </div>
-      </Reveal>
-
-      <div className="row form-actions" style={{ marginTop: 'var(--space-4)' }}>
-        <button className="btn btn--primary" type="submit" disabled={busy}>
-          {busy ? 'Сохранение…' : 'Добавить'}
-        </button>
-      </div>
-
-      <Reveal open={warning !== null}>
-        <div style={{ paddingTop: 'var(--space-3)' }} role="status">
-          {warning && (
-            <Banner tone={warning.kind === 'crisis' ? 'critical' : warning.kind === 'severe' ? 'warning' : 'info'}>
-              {warning.text}
-              <div className="muted" style={{ marginTop: 4 }}>
-                {ADVICE_NOTE}
-              </div>
-            </Banner>
-          )}
-        </div>
-      </Reveal>
+        <Reveal open={warning !== null}>
+          <div style={{ paddingTop: 'var(--space-3)' }} role="status">
+            {warning && (
+              <Banner tone={warning.kind === 'crisis' ? 'critical' : warning.kind === 'severe' ? 'warning' : 'info'}>
+                {warning.text}
+                <div className="muted" style={{ marginTop: 4 }}>
+                  {ADVICE_NOTE}
+                </div>
+              </Banner>
+            )}
+          </div>
+        </Reveal>
       </fieldset>
     </form>
   </>

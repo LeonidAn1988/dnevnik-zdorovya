@@ -1,0 +1,435 @@
+/* The group navigation remains a 48px target. The form carries the visible title. */
+.orb-scenery.orb-scenery--entry {
+  min-height:0;
+  max-width:1060px;
+  margin:0 auto;
+  padding:0 clamp(12px,3vw,26px);
+}
+.orb-scenery--entry h1 {
+  position:absolute;
+  inline-size:1px;
+  block-size:1px;
+  clip-path:inset(50%);
+  white-space:nowrap;
+}
+.orb-scenery--entry .orb-sections {margin:4px 0 6px}
+.orbit-entry {
+  /* Use the actual sticky bars measured by OrbitBar. Let large text and
+     multi-line corrections grow the page instead of clipping the display. */
+  --oe-room:calc(100svh - var(--concept-header-height,68px) - var(--bottom-tabs-height,72px) - 78px);
+  --oe-gap:clamp(5px,calc(var(--oe-room) / 80),10px);
+  --oe-key:clamp(48px,calc((var(--oe-room) - 223px) / 6),78px);
+  --oe-side:clamp(51px,3.35rem,75px);
+  --oe-sky:#e3f2f5;
+  color:var(--ink);
+  line-height:1.2;
+  min-width:0;
+}
+.orbit-entry > fieldset {border:0; margin:0; padding:0; min-width:0}
+.orbit-entry .oe-grid {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:1fr auto;
+  min-height:min(774px,var(--oe-room));
+  max-width:540px;
+  margin-inline:auto;
+  font-variant-numeric:tabular-nums;
+}
+.orbit-entry :is(.oe-sky,.oe-deck) button {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-height:48px;
+  min-width:0;
+  gap:6px;
+  font:580 1rem/1.16 var(--font);
+  color:inherit;
+  background:none;
+  padding:0;
+  border:0;
+  border-radius:var(--radius-sm);
+  cursor:pointer;
+  overflow-wrap:anywhere;
+  touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent;
+  -webkit-user-select:none;
+  user-select:none;
+}
+.orbit-entry :is(.oe-sky,.oe-deck) button:focus-visible {outline:3px solid var(--appearance-focus);outline-offset:1px;z-index:2}
+.orbit-entry :is(.oe-sky,.oe-deck) button svg {flex:none; width:22px; height:22px}
+.orbit-entry .oe-sky {
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  border-radius:var(--radius) var(--radius) 0 0;
+  background:var(--oe-sky);
+}
+.orbit-entry .oe-top {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  padding:0 clamp(10px,3vw,18px);
+}
+.orbit-entry .oe-top h2 {min-width:0; font:660 1.075rem/1.16 var(--font); overflow-wrap:anywhere}
+.orbit-entry .oe-top .oe-details {
+  padding:4px;
+  font-size:.94rem;
+  color:var(--accent);
+  max-width:53%;
+  flex-shrink:0;
+  text-align:right;
+}
+.orbit-entry .oe-details svg {width:19px;height:19px}
+.orbit-entry .oe-values {
+  display:flex;
+  justify-content:center;
+  padding:0 6px;
+  /* Do not make this a query container. In Chromium, adding the result
+     below a fieldset can collapse its inline-size container to zero. */
+  flex:none;
+}
+.orbit-entry .oe-values button {
+  position:relative;
+  flex:1 1 0;
+  flex-direction:column;
+  gap:1px;
+  padding:2px 0 9px;
+  font-size:.98rem;
+  font-weight:650;
+  border-radius:9px;
+}
+.orbit-entry .oe-values button+button:before {
+  content:'';
+  position:absolute;
+  inset:15% auto 20% 0;
+  width:1px;
+  background:color-mix(in srgb,var(--ink) 16%,transparent);
+}
+.orbit-entry .oe-values strong {
+  font:690 min(16vw,clamp(2.6rem,7.3svh,4.6rem))/1.04 'Diary Display',var(--font);
+  white-space:nowrap;
+  letter-spacing:-.03em;
+}
+.orbit-entry .oe-values small {font-size:.875rem; color:var(--muted); font-weight:520}
+.orbit-entry .oe-values [aria-pressed=true] {color:var(--accent)}
+.orbit-entry .oe-values [aria-pressed=true]:after {
+  content:'';
+  position:absolute;
+  inset:auto 15% 0;
+  height:4px;
+  background:currentColor;
+  border-radius:5px;
+}
+.orbit-entry .oe-values button.selected {background:var(--tint);box-shadow:inset 0 0 0 2px var(--accent)}
+.orbit-entry .oe-values .optional strong {color:var(--muted)}
+.orbit-entry .oe-values .optional:after {background:transparent}
+.orbit-entry .oe-values [data-field=mmol] {
+  flex-direction:row;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:0 8px;
+  max-width:385px;
+}
+.orbit-entry [data-field=mmol] strong {font-size:min(19vw,clamp(2.7rem,7.8svh,5.25rem))}
+.orbit-entry .oe-deck {
+  position:relative;
+  margin-top:-9px;
+  padding-top:2px;
+  border-radius:20px 20px 0 0;
+  background:var(--paper);
+  min-width:0;
+}
+.orbit-entry .oe-status {
+  min-height:clamp(32px,4.6svh,45px);
+  padding-block:4px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:7px;
+  text-align:center;
+  overflow-wrap:anywhere;
+  font-size:.94rem;
+  color:var(--muted);
+  font-weight:520;
+}
+.orbit-entry .oe-status.warn {color:var(--critical-text)}
+.orbit-entry .oe-status button {color:var(--accent); text-decoration:underline}
+.orbit-entry .oe-resolve {display:flex;gap:8px;margin-bottom:8px}
+.orbit-entry .oe-resolve button {flex:1;color:var(--accent);border:1px solid currentColor}
+.orbit-entry .oe-keyboard {
+  display:grid;
+  grid-template-columns:var(--oe-side) minmax(0,1fr);
+  gap:var(--oe-gap);
+}
+.orbit-entry .oe-keys {
+  grid-area:1/2;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  grid-auto-rows:minmax(var(--oe-key),1fr);
+  gap:var(--oe-gap);
+}
+.orbit-entry .oe-keys button {
+  font-size:clamp(1.7rem,4.2svh,2.38rem);
+  background:var(--raised);
+  border:1px solid var(--line);
+  box-shadow:0 2px 2px color-mix(in srgb,var(--lift) 44%,transparent);
+  transition:background .12s,transform .12s;
+}
+.orbit-entry .oe-keys .special {background:var(--tint);color:var(--accent);box-shadow:none;border-color:transparent}
+.orbit-entry .oe-keys [data-key=back] svg {width:27px;height:27px}
+.orbit-entry .oe-keys :is([data-key=next],[data-key=edit]) {
+  flex-direction:column;
+  gap:0;
+  font-size:.94rem;
+  font-weight:660;
+  line-height:1.1;
+}
+.orbit-entry .oe-keys [data-key=","] {
+  font-size:min(2.4rem,calc(var(--oe-key) - 10px));
+  line-height:1;
+  padding-bottom:6px;
+}
+.orbit-entry .oe-grid aside {
+  grid-area:1/1;
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+  gap:5px;
+}
+.orbit-entry .oe-keyboard [data-key=clear] {min-height:var(--oe-key);border:1px solid var(--line);color:var(--muted)}
+.orbit-entry .oe-hands {
+  display:grid;
+  gap:4px;
+  background:color-mix(in srgb,var(--line) 32%,transparent);
+  border-radius:var(--radius-sm);
+}
+.orbit-entry .oe-hands button {
+  min-height:min(var(--oe-key),68px);
+  flex-direction:column;
+  font-size:max(.76rem,12px);
+  padding:3px 0;
+  gap:3px;
+  color:var(--muted);
+}
+.orbit-entry .oe-hands [aria-pressed=true] {
+  font-weight:710;
+  color:var(--accent);
+  background:var(--raised);
+  box-shadow:inset 0 0 0 1px currentColor;
+}
+.orbit-entry [data-hand=left] svg {transform:scaleX(-1)}
+.orbit-entry [data-side=left] .oe-keyboard {grid-template-columns:minmax(0,1fr) var(--oe-side)}
+.orbit-entry [data-side=left] .oe-keys {grid-column:1}
+.orbit-entry [data-side=left] .oe-keyboard aside {grid-column:2}
+.orbit-entry [data-side=left] .oe-keys [data-key=back] {grid-area:4/1}
+.orbit-entry [data-side=left] .oe-keys .special:not([data-key=back]) {grid-area:4/3}
+.orbit-entry .oe-meals {
+  display:grid;
+  grid-template-columns:repeat(6,minmax(0,1fr));
+  gap:5px;
+  margin-top:5px;
+}
+.orbit-entry .oe-meals button {
+  grid-column:span 2;
+  color:var(--muted);
+  border:1px solid var(--edge);
+  font-size:.91rem;
+  line-height:1.08;
+  padding:3px;
+}
+.orbit-entry .oe-meals button:nth-last-child(-n+2) {grid-column:span 3}
+.orbit-entry .oe-meals [aria-pressed=true] {background:var(--tint);color:var(--accent);border:2px solid currentColor}
+.orbit-entry .oe-deck .oe-save {
+  margin-top:clamp(8px,1.3svh,16px);
+  min-height:clamp(48px,6.6svh,65px);
+  width:100%;
+  color:var(--on-accent);
+  background:var(--accent);
+  font-size:1.18rem;
+  font-weight:680;
+}
+.orbit-entry .oe-deck button:disabled {
+  color:var(--appearance-disabled-text);
+  background:var(--entry);
+  box-shadow:inset 0 0 0 1px var(--line);
+  cursor:default;
+}
+.orbit-entry .oe-grid [hidden] {display:none}
+.orbit-entry .oe-dialog [data-edit] {justify-content:space-between}
+.orbit-entry .oe-dialog [data-edit] strong {font-size:1.55rem}
+.orbit-entry .oe-assessment {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px 14px;
+  margin-top:var(--space-3);
+  font-size:1rem;
+  line-height:1.4;
+  overflow-wrap:anywhere;
+}
+.orbit-entry .oe-assessment .badge {max-width:100%;white-space:normal}
+.orbit-entry .coast {
+  position:relative;
+  overflow:hidden;
+  flex:1 1 0;
+  min-height:46px;
+  --sky:var(--oe-sky);
+}
+@media(min-width:940px) {
+  .orbit-entry {--oe-key:clamp(64px,9svh,86px); --oe-gap:10px}
+  .orbit-entry .oe-grid {
+    max-width:none;
+    grid-template-columns:1.03fr 1fr;
+    grid-template-rows:1fr;
+    min-height:clamp(485px,var(--oe-room),680px);
+    gap:clamp(20px,3vw,44px);
+  }
+  .orbit-entry .oe-sky {border-radius:var(--radius);overflow:hidden}
+  .orbit-entry .oe-top {margin-top:16px}
+  .orbit-entry .oe-top h2 {font-size:1.26rem}
+  .orbit-entry .oe-values {padding:clamp(25px,6svh,66px) 9px 5px}
+  .orbit-entry .oe-values button {font-size:1.14rem;gap:5px}
+  .orbit-entry .oe-values small {font-size:1rem}
+  .orbit-entry .oe-values strong {font-size:min(7vw,4.8rem,88px)}
+  .orbit-entry [data-field=mmol] strong {font-size:min(8.5vw,5.85rem)}
+  .orbit-entry .oe-deck {margin-top:0; align-self:center;padding:0}
+  .orbit-entry .oe-status {font-size:1.04rem;min-height:48px}
+}
+@media(max-width:939px) {
+  .orbit-entry[data-measure-entry=glucose] {
+    --oe-key:clamp(48px,calc((var(--oe-room) - 302px) / 6),74px);
+  }
+}
+@media(max-height:780px) and (max-width:939px) {
+  .orbit-entry {--oe-gap:5px}
+  .orbit-entry .oe-status {font-size:.9rem;min-height:28px}
+  .orbit-entry[data-measure-entry=glucose] .coast {min-height:29px}
+  .orbit-entry .oe-values [data-field=mmol] strong {font-size:min(2.9rem,13vw)}
+  .orbit-entry .oe-meals button {min-height:45px}
+  :root[data-text=xlarge] .orbit-entry[data-measure-entry=glucose] .coast {min-height:22px}
+}
+@media(max-height:685px) and (max-width:939px) {
+  .orbit-entry {--oe-gap:4px}
+  .orbit-entry .oe-status {min-height:26px;padding-block:2px}
+  .orbit-entry .oe-top h2 {font-size:1rem}
+  .orbit-entry .oe-top .oe-details {min-height:44px}
+  .orbit-entry .oe-values button {padding-block:0 5px}
+  .orbit-entry .coast {min-height:24px}
+  .orbit-entry .oe-values strong {font-size:2.4rem}
+  .orbit-entry[data-measure-entry=glucose] .coast {display:none}
+  .orbit-entry[data-measure-entry=glucose] .oe-deck {margin-top:0}
+  .orbit-entry .oe-meals {margin-top:1px;gap:3px}
+  .orbit-entry .oe-meals button {min-height:44px}
+  :root[data-text=xlarge] .orbit-entry .coast {display:none}
+  :root[data-text=xlarge] .orbit-entry .oe-deck {margin-top:0}
+  :root[data-text=xlarge] .orbit-entry .oe-status {padding-block:0}
+  :root[data-text=xlarge] .orbit-entry .oe-keys {--oe-key:45px}
+  :root[data-text=xlarge] .orbit-entry .oe-keys button {min-height:var(--oe-key)}
+  .orbit-entry[data-measure-entry=glucose] .oe-sky {
+    display:grid;
+    grid-template-columns:1fr auto;
+    align-items:center;
+  }
+  .orbit-entry[data-measure-entry=glucose] .oe-top {grid-area:1/2;padding-left:0}
+  .orbit-entry[data-measure-entry=glucose] .oe-details {max-width:8rem}
+  .orbit-entry[data-measure-entry=glucose] .oe-top h2,
+  .orbit-entry .oe-values [data-field=mmol] span {
+    position:absolute;
+    width:1px;
+    height:1px;
+    clip-path:inset(50%);
+    white-space:nowrap;
+  }
+  .orbit-entry .oe-values [data-field=mmol] {padding-block:3px;min-height:44px}
+  .orbit-entry .oe-values [data-field=mmol] strong {font-size:2.18rem}
+}
+@media(max-width:365px) {
+  .orbit-entry .oe-top {padding-inline:7px}
+  .orbit-entry .oe-top .oe-details {gap:3px; font-size:.875rem}
+  .orbit-entry .oe-values button {font-size:.91rem}
+  .orbit-entry .oe-values small {font-size:.8rem}
+  .orbit-entry .oe-keys :is([data-key=next],[data-key=edit]) {font-size:.85rem}
+}
+@media(hover:hover) and (pointer:fine) {
+  .orbit-entry .oe-deck button:hover:enabled:not(.oe-save) {color:var(--accent);background:var(--tint)}
+  .orbit-entry .oe-save:hover:enabled {background:var(--deep)}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .orbit-entry .oe-keys button:active:enabled {transform:scale(.94);transition-duration:0s}
+  .orbit-entry .oe-values [aria-pressed=true]:after {animation:oe-active .2s ease-out}
+  @keyframes oe-active {from{transform:scaleX(.45)}}
+}
+@media(prefers-reduced-motion:reduce) {
+  .orbit-entry .oe-keys button {transition:none}
+}
+.orbit-entry .coast {
+  --dawn: #ffecd0; --haze: #f9dabb; --cloud: #fffaf0;
+  --mist: #ffd3ad; --snow: #fff9ec;
+  --range: #a4c6c8; --ridge: #75aab8; --fold: #5393a4;
+  --inlet: #368192; --forest: #1d5b6b; --fir: #123d51;
+  --swell: #aaddd8; --tide: #65bdc3; --deep: #2e889b;
+  --foam: #e2fbf0; --glow: #fff1bd; --hull: #173c52;
+  --grass: #90b08a; --edge: #e1ca8c; --slate: #295667; --sunface: #d78c64;
+  --wall: #fff5dc; --shade: #9cbdbe; --red: #df563a; --ruby: #a0382b;
+  --glass: #ffdb86; --window: #15384d; --sail: #fff8df; --jib: #ffc078;
+  --gull: #35566a; --reflection: .85;
+  isolation: isolate;
+  pointer-events: none;
+}
+.orbit-entry .coast .c-scene {
+  display:block;
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  max-width:none;
+  fill:none;
+  stroke:none;
+  stroke-width:1;
+  stroke-linejoin:round;
+}
+.orbit-entry .coast .c-scene svg {max-width:none;max-height:none;fill:none;stroke:none;stroke-width:1}
+.orbit-entry .coast .c-night {display:none}
+.orbit-entry .coast .c-boat {
+  transform-box:view-box;
+  transform:translateX(calc(var(--progress,0) * 13%));
+  transition:transform .65s cubic-bezier(.2,.8,.25,1);
+}
+@media (prefers-reduced-motion:reduce) {
+  .orbit-entry .coast .c-boat {transition:none}
+}
+
+:root[data-theme=dark] .orbit-entry {--oe-sky:#10263e}
+:root[data-theme=dark] .orbit-entry .coast {
+  --dawn: #425982; --haze: #b18596; --cloud: #6a7fa4;
+  --mist: #8d7090; --snow: #abbbcf;
+  --range: #4a6383; --ridge: #354f75; --fold: #2c4367;
+  --inlet: #243f5c; --forest: #142d45; --fir: #091b30;
+  --swell: #677f9c; --tide: #285580; --deep: #0c2e50;
+  --foam: #87c4d2; --glow: #cbe8ff; --hull: #0a1a31;
+  --grass: #365b61; --edge: #5b7c83; --slate: #12304a; --sunface: #536788;
+  --wall: #bdcfe0; --shade: #536c88; --red: #d86251; --ruby: #803647;
+  --glass: #ffce77; --window: #ffcc72; --sail: #e2e8ef; --jib: #8caccc;
+  --gull: #c2d5ee; --reflection: .56;
+}
+:root[data-theme=dark] .orbit-entry .coast .c-day {display:none}
+:root[data-theme=dark] .orbit-entry .coast .c-night {display:inline}
+
+@media (prefers-color-scheme: dark) {
+:root:not([data-theme=light]) .orbit-entry {--oe-sky:#10263e}
+:root:not([data-theme=light]) .orbit-entry .coast {
+  --dawn: #425982; --haze: #b18596; --cloud: #6a7fa4;
+  --mist: #8d7090; --snow: #abbbcf;
+  --range: #4a6383; --ridge: #354f75; --fold: #2c4367;
+  --inlet: #243f5c; --forest: #142d45; --fir: #091b30;
+  --swell: #677f9c; --tide: #285580; --deep: #0c2e50;
+  --foam: #87c4d2; --glow: #cbe8ff; --hull: #0a1a31;
+  --grass: #365b61; --edge: #5b7c83; --slate: #12304a; --sunface: #536788;
+  --wall: #bdcfe0; --shade: #536c88; --red: #d86251; --ruby: #803647;
+  --glass: #ffce77; --window: #ffcc72; --sail: #e2e8ef; --jib: #8caccc;
+  --gull: #c2d5ee; --reflection: .56;
+}
+:root:not([data-theme=light]) .orbit-entry .coast .c-day {display:none}
+:root:not([data-theme=light]) .orbit-entry .coast .c-night {display:inline}
+}

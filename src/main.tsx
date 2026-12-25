@@ -12,6 +12,7 @@ import './styles/orbit-shell.css'
 import './orbit/home.css'
 import './orbit/day.css'
 import './orbit/fan.css'
+import './orbit/entry.css'
 import './styles/online.css'
 import './styles/linx-live.css'
 

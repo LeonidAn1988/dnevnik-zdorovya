@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { GLUCOSE_CONTEXT_LABELS, type BpReading, type GlucoseContext, type GlucoseReading, type Measurement, GLUCOSE_CONTEXT_ORDER, GLUCOSE_CONTEXT_SHORT } from '../types'
 import { NumberField } from './NumberField'
 import { Banner } from './bits'
-import { toLocalInput } from '../logic/when'
+import { measurementTime, toLocalInput } from '../logic/when'
+import { inRange, validGlucose } from '../logic/orbitEntry'
 
 /**
  * Правка записи прямо в списке.
@@ -18,6 +19,21 @@ function useEditorState<T extends Measurement>(reading: T, onDelete?: (original:
   const [original] = useState(reading)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [initialTime] = useState(() => toLocalInput(reading.ts))
+  const [when, setWhen] = useState(initialTime)
+  const [note, setNote] = useState(reading.note ?? '')
+
+  function editedTime(): number | null {
+    // Поле показывает минуты, а прибор передаёт секунды и миллисекунды.
+    // При повторном часе осенью даже та же минута может дать другой ts.
+    if (when === initialTime) return original.ts
+    const ts = measurementTime(when)
+    if (ts === null) {
+      setError('Проверьте дату и время. Укажите существующее время не позже текущего.')
+      return null
+    }
+    return ts
+  }
 
   async function remove() {
     if (!onDelete || busy) return
@@ -30,7 +46,11 @@ function useEditorState<T extends Measurement>(reading: T, onDelete?: (original:
       setBusy(false)
     }
   }
-  return { original, error, setError, busy, setBusy, remove: onDelete ? remove : undefined }
+  const savedNote = note === (original.note ?? '') ? original.note : note.trim() || undefined
+  return {
+    original, error, setError, busy, setBusy, remove: onDelete ? remove : undefined,
+    when, setWhen, editedTime, note, setNote, savedNote,
+  }
 }
 
 function Actions({
@@ -79,33 +99,34 @@ export function BpEditor({
   const [sys, setSys] = useState(String(reading.sys))
   const [dia, setDia] = useState(String(reading.dia))
   const [bpm, setBpm] = useState(reading.bpm === null ? '' : String(reading.bpm))
-  const [when, setWhen] = useState(() => toLocalInput(reading.ts))
   const [arm, setArm] = useState<'' | 'left' | 'right'>(reading.arm ?? '')
-  const [note, setNote] = useState(reading.note ?? '')
-  const { original, busy, setBusy, error, setError, remove } = useEditorState(reading, onDelete)
+  const { original, busy, setBusy, error, setError, remove, when, setWhen, editedTime, note, setNote, savedNote } =
+    useEditorState(reading, onDelete)
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
     if (busy) return
-    const sysValue = Number(sys)
-    const diaValue = Number(dia)
-    if (!Number.isFinite(sysValue) || sysValue < 40 || sysValue > 300) return setError('Верхнее давление — от 40 до 300')
-    if (!Number.isFinite(diaValue) || diaValue < 20 || diaValue > 250) return setError('Нижнее давление — от 20 до 250')
-    if (diaValue >= sysValue) return setError('Нижнее должно быть меньше верхнего')
-    const ts = new Date(when).getTime()
-    if (!Number.isFinite(ts)) return setError('Не разобрал дату и время')
-
-    const pulse = Number(bpm)
+    const sysChanged = sys !== String(original.sys)
+    const diaChanged = dia !== String(original.dia)
+    const pulseChanged = bpm !== String(original.bpm ?? '')
+    if (sysChanged && !inRange('sys', sys)) return setError('Верхнее давление — целое число от 40 до 300')
+    if (diaChanged && !inRange('dia', dia)) return setError('Нижнее давление — целое число от 20 до 250')
+    if ((sysChanged || diaChanged) && Number(dia) >= Number(sys)) return setError('Нижнее должно быть меньше верхнего')
+    if (pulseChanged && bpm && !inRange('bpm', bpm)) {
+      return setError('Укажите пульс от 20 до 250 или оставьте поле пустым')
+    }
+    const ts = editedTime()
+    if (ts === null) return
     setBusy(true)
     try {
       await onSave({
         ...original,
         ts,
-        sys: Math.round(sysValue),
-        dia: Math.round(diaValue),
-        bpm: Number.isFinite(pulse) && pulse > 0 ? Math.round(pulse) : null,
+        sys: sysChanged ? Number(sys) : original.sys,
+        dia: diaChanged ? Number(dia) : original.dia,
+        bpm: !pulseChanged ? original.bpm : bpm ? Number(bpm) : null,
         arm: arm || undefined,
-        note: note.trim() || undefined,
+        note: savedNote,
       }, original)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Не удалось сохранить правку. Введённые данные остались в форме.')
@@ -162,26 +183,25 @@ export function GlucoseEditor({
 }) {
   const [value, setValue] = useState(String(reading.mmol).replace('.', ','))
   const [context, setContext] = useState<GlucoseContext>(reading.context)
-  const [when, setWhen] = useState(() => toLocalInput(reading.ts))
-  const [note, setNote] = useState(reading.note ?? '')
-  const { original, busy, setBusy, error, setError, remove } = useEditorState(reading, onDelete)
+  const { original, busy, setBusy, error, setError, remove, when, setWhen, editedTime, note, setNote, savedNote } =
+    useEditorState(reading, onDelete)
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
     if (busy) return
-    const mmol = Number(value.replace(',', '.'))
-    if (!Number.isFinite(mmol) || mmol <= 0.5 || mmol > 50) return setError('Сахар — обычно от 2 до 25 ммоль/л')
-    const ts = new Date(when).getTime()
-    if (!Number.isFinite(ts)) return setError('Не разобрал дату и время')
+    const changed = value !== String(original.mmol).replace('.', ',')
+    if (changed && !validGlucose(value)) return setError('Введите сахар от 0,6 до 50,0 ммоль/л с точностью до десятых')
+    const ts = editedTime()
+    if (ts === null) return
 
     setBusy(true)
     try {
       await onSave({
         ...original,
         ts,
-        mmol: Math.round(mmol * 10) / 10,
+        mmol: changed ? Number(value.replace(',', '.')) : original.mmol,
         context,
-        note: note.trim() || undefined,
+        note: savedNote,
       }, original)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Не удалось сохранить правку. Введённые данные остались в форме.')
@@ -198,8 +218,8 @@ export function GlucoseEditor({
           unit="ммоль/л"
           value={value}
           onChange={setValue}
-          min={1}
-          max={40}
+          min={0.6}
+          max={50}
           start={5.5}
           step={0.1}
           decimals={1}

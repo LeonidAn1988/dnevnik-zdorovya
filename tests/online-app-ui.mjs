@@ -188,12 +188,11 @@ try {
   await phone.locator('.orb-nav [data-group=diary]').click()
   await phone.locator('.orb-sections [data-route=glucose]').click()
   const form = phone.locator('form[data-measure-entry=glucose]')
-  const wheel = form.getByRole('spinbutton', { name: 'Сахар', exact: true })
-  await wheel.press('ArrowUp')
-  const expected = (await wheel.getAttribute('aria-valuenow')).replace('.', ',') + ' ммоль/л'
-  await form.getByRole('button', { name: 'Натощак', exact: true }).click()
+  for (const key of '5,6') await form.locator('button[data-key="' + key + '"]').tap()
+  const expected = '5,6 ммоль/л'
+  await form.locator('[data-meal="fasting"]').tap()
   const start = Date.now()
-  await form.getByRole('button', { name: 'Добавить', exact: true }).click()
+  await form.locator('button[type="submit"]').tap()
   await pc.getByText(expected, { exact: true }).first().waitFor()
   console.log('OK · save on touch to visible glucose on desktop, ms', Date.now() - start)
   await shot(pc, 'computer')

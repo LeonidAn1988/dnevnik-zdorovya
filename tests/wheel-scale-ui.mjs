@@ -118,6 +118,10 @@ try {
    node.closest('form').requestSubmit()
    return window.saved
  },{steps,dispatch})
+ await forms.waitForTimeout(300)
+ await forms.locator('.wheel__list').evaluateAll(nodes => nodes.forEach(node => node.dispatchEvent(new Event('scroll'))))
+ await forms.waitForTimeout(180)
+ assert.equal(await forms.locator('.wheel__list[aria-valuenow]').count(),0,'Centering must not invent pressure, pulse or glucose')
  await glucose.locator('.chips button').first().tap()
  await choose(glucose,'Сахар','5,4')
  await forms.waitForTimeout(300)

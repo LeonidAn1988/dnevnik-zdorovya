@@ -186,6 +186,10 @@ export function WheelField({
       const node = listRef.current
       if (!node) return
       const landed = Math.min(count - 1, Math.max(0, Math.round(offsetOf(node) / item)))
+      // Начальная центровка и смена размера могут прислать scroll уже после
+      // сброса флага. Без перемещения на другое деление нет выбора пользователя.
+      // Значение под меткой по-прежнему можно явно выбрать нажатием.
+      if (landed === safeIndex) return
       const next = format(valueAt(landed))
       emitted.current = next
       onChange((prev) => (prev === next ? prev : next))

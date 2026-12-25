@@ -13,6 +13,7 @@ if (!['localhost', '127.0.0.1'].includes(url.hostname) || !['http:', 'https:'].i
   throw new Error('Loopback only')
 }
 const now = Date.parse('2026-08-15T10:30:00+03:00')
+const tenths = value => value.toFixed(1).replace('.', ',')
 const evidence = process.env.ORBIT_ENTRY_EVIDENCE
 if (evidence) mkdirSync(evidence, { recursive: true })
 const fixture = await build({
@@ -74,7 +75,7 @@ async function exercise({ width, height, touch, theme, scale }) {
   const checkValues = async (form, fields) => {
     const labels = fields.kind === 'bp'
       ? {sys: String(fields.sys), dia: String(fields.dia), bpm: String(fields.bpm ?? '—')}
-      : {mmol: String(fields.mmol).replace('.', ',')}
+      : {mmol: tenths(fields.mmol)}
     for (const [field, expected] of Object.entries(labels)) {
       const value = form.locator('button[data-field=' + field + '] strong')
       assert.equal(await value.textContent(), expected, field + ' display')
@@ -152,7 +153,7 @@ async function exercise({ width, height, touch, theme, scale }) {
       if (fields.bpm === null) assert.doesNotMatch(text, /пульс/i)
       else assert(text.includes('пульс ' + fields.bpm), text)
     } else {
-      assert.match(text, /5,6 ммоль/)
+      assert(text.includes('Записано: ' + tenths(fields.mmol) + ' ммоль/л'), text)
       assert.match(text, /2 часа после еды/)
     }
     const after = await rows()
@@ -171,6 +172,23 @@ async function exercise({ width, height, touch, theme, scale }) {
     const all = await rows()
     assert.equal(all.length, expected.size)
     for (const r of all) assert.deepEqual(r, expected.get(r.id), 'Unexpected change to ' + r.id)
+  }
+  const meal = glucose.locator('[data-meal=after-meal]')
+  const chooseMeal = async () => {
+    await hit(meal)
+    assert.equal(await meal.getAttribute('aria-pressed'), 'true')
+  }
+  const sugar = async (value, enabled = true) => {
+    await ready(enabled, glucose)
+    await checkValues(glucose, { kind:'glucose', mmol:value })
+    if (enabled) assert.equal((await save(glucose).innerText()).trim(), 'Записать ' + tenths(value))
+  }
+  const sugarKey = k => key(k, glucose)
+  const sugarDigits = async value => {
+    if (!touch && (value === '123' || value.includes('.'))) {
+      await glucose.locator('button[data-key="1"]').focus()
+      await page.keyboard.type(value)
+    } else await digits(value, glucose)
   }
   try {
     await page.clock.setFixedTime(new Date(now))
@@ -191,6 +209,7 @@ async function exercise({ width, height, touch, theme, scale }) {
     await page.reload()
     await page.locator('.orbit-home').waitFor()
     for (const row of await rows()) expected.set(row.id, row)
+    const seeded = expected.size
     await open('bp', bp)
     await ready(false)
     await capture('empty')
@@ -285,16 +304,60 @@ async function exercise({ width, height, touch, theme, scale }) {
     await hit(bp.locator('[data-hand=left]'))
     await open('glucose', glucose)
     await checkReach(glucose, 'before glucose')
-    await digits('5,', glucose)
+    // Independent expectations: a trailing zero is part of the display,
+    // even though IndexedDB stores 5,0 as the number 5.
+    for (const [typed, mmol] of [
+      ['56',5.6], ['123',12.3], ['50',5], ['100',10], ['06',0.6], ['500',50],
+      ['5,6',5.6], [touch ? '12,3' : '12.3',12.3], ['12',1.2],
+    ]) {
+      await sugarDigits(typed)
+      assert.equal(await glucose.locator('[data-meal][aria-pressed=true]').count(), 0, 'Previous meal leaked')
+      await sugar(mmol, false)
+      await chooseMeal()
+      await sugar(mmol)
+      if (typed === '56') {
+        await capture('glucose')
+        await checkReach(glucose, 'with meal')
+      }
+      if (typed === '123') await capture('glucose-auto-123')
+      if (typed === '12') {
+        assert.equal(await glucose.locator('.oe-assessment').count(), 0)
+        assert.doesNotMatch(await glucose.innerText(), /очень низкий сахар/i)
+      }
+      await remember(glucose, { kind:'glucose', mmol, context:'after-meal' })
+      if (typed === '123') await capture('glucose-receipt')
+      if (typed === '12') assert.match(await receipt.innerText(), /очень низкий сахар/i)
+    }
+
+    // The context is set before testing malformed input, otherwise its
+    // absence would disable the submit button even for a broken parser.
+    await chooseMeal()
+    for (const invalid of ['5','05','056','501','1234','5,,6','5,6,','12,34']) {
+      await sugarDigits(invalid)
+      assert.equal(await meal.getAttribute('aria-pressed'), 'true')
+      await ready(false, glucose)
+      if (invalid === '501') await capture('glucose-invalid')
+      await sugarKey('clear')
+    }
+    await persisted()
+    // Backspace removes one typed key. An automatic separator moves with
+    // the digits, an explicit one remains until it is deleted.
+    await sugarDigits('123')
+    await sugarKey('back')
+    await sugar(1.2)
+    await sugarKey('back')
     await ready(false, glucose)
-    await key('6',glucose)
+    await sugarDigits('2,')
     await ready(false, glucose)
-    await hit(glucose.locator('[data-meal=after-meal]'))
-    await ready(true, glucose)
-    assert.equal(await glucose.locator('[data-meal=after-meal]').getAttribute('aria-pressed'), 'true')
-    await capture('glucose')
-    await checkReach(glucose, 'with meal')
-    await remember(glucose, { kind:'glucose', mmol:5.6, context:'after-meal' })
+    await sugarKey('3')
+    await sugar(12.3)
+    await sugarKey('back')
+    await ready(false, glucose)
+    assert.equal(await glucose.locator('[data-field=mmol] strong').textContent(), '12,')
+    await sugarKey('back')
+    await sugar(1.2)
+    await sugarKey('clear')
+    await persisted()
     await open('bp', bp)
     await digits('82')
     await ready(true)
@@ -344,21 +407,66 @@ async function exercise({ width, height, touch, theme, scale }) {
       await style('Орбита','orbit')
       await digits('230')
       await checkValues(bp, {kind:'bp', sys:230, dia:201, bpm:null})
+    }
+    if (width === 390 || !touch) {
       await open('glucose',glucose)
-      await digits('5,',glucose)
-      await hit(glucose.locator('[data-meal=after-meal]'))
-      await style('Живой дневник','journal')
-      await hit(save(glucose))
-      await glucose.getByText(/точностью до десятых/).first().waitFor()
-      await persisted()
+      await chooseMeal()
+      await sugarDigits('123')
+      await sugar(12.3)
+      await style('Ритм','rhythm')
+      if (touch) {
+        const wheel = glucose.getByRole('spinbutton',{name:'Сахар'})
+        await wheel.waitFor()
+        await page.waitForTimeout(480)
+        assert.equal(await wheel.getAttribute('aria-valuenow'), '12.3')
+      } else {
+        assert.equal((await glucose.locator('input[inputmode=decimal]').inputValue()).replace('.', ','), '12,3')
+      }
       await style('Орбита','orbit')
-      await ready(false, glucose)
-      await key('6',glucose)
-      await ready(true, glucose)
-      await checkValues(glucose,{kind:'glucose',mmol:5.6})
+      await sugar(12.3)
+      await sugarKey('back')
+      await sugar(1.2)
+      await sugarKey('clear')
+      if (!touch) {
+        await style('Ясно','clear')
+        await glucose.locator('input[inputmode=decimal]').fill('12')
+        await style('Орбита','orbit')
+        await sugar(12)
+        await sugarKey('clear')
+        await style('Ясно','clear')
+        await glucose.locator('input[inputmode=decimal]').fill('12345')
+        await style('Орбита','orbit')
+        for (let i=0; i<3; i++) {
+          await ready(false,glucose)
+          await sugarKey('back')
+        }
+        await sugar(12)
+        await sugarKey('clear')
+      }
+      // Neither a single auto digit nor a manual trailing separator can
+      // become a valid legacy whole number just by changing appearance.
+      for (const partial of ['5','5,']) {
+        await sugarDigits(partial)
+        await ready(false, glucose)
+        await style('Живой дневник','journal')
+        assert.equal(await glucose.locator('.chip[aria-pressed=true]').count(), 1)
+        if (await save(glucose).isEnabled()) {
+          await hit(save(glucose))
+          await glucose.getByRole('alert').filter({ hasText: /десят|незаверш|допиш|продолж/i }).first().waitFor()
+        }
+        await persisted()
+        await style('Орбита','orbit')
+        await ready(false, glucose)
+        await sugarKey('6')
+        await sugar(5.6)
+        await sugarKey('clear')
+      }
+      await persisted()
     }
     assert.deepEqual(errors, [])
-    console.log('OK · Orbit',width,theme,scale,touch?'touch':'mouse','· 12 new readings, ambiguity, edit, null pulse, profiles and IndexedDB reload')
+    const added = expected.size - seeded
+    assert.equal(added, 20)
+    console.log('OK · Orbit',width,theme,scale,touch?'touch':'mouse','·',added,'new readings, auto/manual decimal, ambiguity, edit, null pulse, profiles and IndexedDB reload')
   } catch (error) {
     await capture('error').catch(()=>{})
     console.error(width+' · '+page.url(), await page.locator('form[data-measure-entry]').allInnerTexts().catch(()=>[]))

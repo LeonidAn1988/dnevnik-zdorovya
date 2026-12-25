@@ -6,6 +6,9 @@ export type OrbitValues = Record<OrbitField, string>
 
 export interface OrbitInput extends OrbitValues {
   kind: OrbitKind
+  /** Только для клавиатуры «Орбиты». В mmol всегда показанное число.
+   * У старых форм это поле пустое, их целые числа уже заданы в ммоль/л. */
+  glucoseKeys: string
   focus: OrbitField
   /** Первая следующая цифра заменит выделенное число целиком. */
   replace: boolean
@@ -17,7 +20,7 @@ export interface OrbitInput extends OrbitValues {
 
 export function emptyOrbitInput(kind: OrbitKind): OrbitInput {
   return {
-    kind, sys: '', dia: '', bpm: '', mmol: '',
+    kind, sys: '', dia: '', bpm: '', mmol: '', glucoseKeys: '',
     focus: kind === 'bp' ? 'sys' : 'mmol', replace: false, reject: null, fork: '',
   }
 }
@@ -32,6 +35,29 @@ export function validGlucose(value: string): boolean {
   const raw = value.replace('.', ',')
   const n = Number(raw.replace(',', '.'))
   return decimal.test(raw) && !raw.endsWith(',') && n >= 0.6 && n <= 50
+}
+
+/** У 12 пока два продолжения: записать 1,2 или дописать, например, 123 → 12,3. */
+export function canExtendGlucose(s: OrbitInput): boolean {
+  return /^(?:[1-4]\d|50)$/.test(s.glucoseKeys)
+}
+
+function glucoseInput(s: OrbitInput, key: string): OrbitInput {
+  // Черновик из текстового поля остаётся буквальным, даже если его ещё
+  // предстоит исправить. Удаление должно сокращать и слишком длинную строку.
+  if (!s.glucoseKeys && s.mmol && (!s.replace || key === 'back')) {
+    const mmol = key === 'back' ? s.mmol.slice(0, -1) : s.mmol + key
+    if (key !== 'back' && !decimal.test(mmol)) return { ...s, reject: 'mmol' }
+    return { ...s, mmol, replace: false, reject: null }
+  }
+  // Вручную набранная запятая тоже является клавишей. При её удалении
+  // восстанавливаем предыдущее показание, не теряя ни одной цифры.
+  const previous = s.glucoseKeys
+  const keys = key === 'back' ? previous.slice(0, -1) : (s.replace ? '' : previous) + key
+  if (!keys) return emptyOrbitInput('gl')
+  const mmol = /^\d{2,3}$/.test(keys) ? keys.slice(0, -1) + ',' + keys.slice(-1) : keys
+  if (!decimal.test(mmol)) return { ...s, reject: 'mmol' }
+  return { ...s, glucoseKeys: keys, mmol, replace: false, reject: null }
 }
 
 export function inRange(field: PressureField, raw: string): boolean {
@@ -69,6 +95,7 @@ export function orbitFocus(s: OrbitInput, field: OrbitField): OrbitInput {
 
 function back(s: OrbitInput): OrbitInput {
   if (s.reject || s.fork) return { ...s, reject: null, fork: '', replace: false }
+  if (s.kind === 'gl') return glucoseInput(s, 'back')
   // На границе удаляем ровно одну цифру из предыдущего поля.
   let k = s.focus
   if (k === 'bpm' && !s.bpm) k = 'dia'
@@ -85,6 +112,8 @@ export function orbitKey(s: OrbitInput, key: string): OrbitInput {
     return s
   }
   if (s.reject && !s.replace) return s
+  // Знак, дробная черта или экспонента не должны исчезать посреди числа.
+  if (s.kind === 'gl' && /^[+\-−/eEеЕ]$/.test(key)) return { ...s, reject: 'mmol', replace: false }
   if (key === 'next') {
     const k = s.focus
     if (s.reject || k === 'mmol' || k === 'bpm') return s
@@ -94,14 +123,15 @@ export function orbitKey(s: OrbitInput, key: string): OrbitInput {
     return orbitFocus(s, k === 'sys' ? 'dia' : 'bpm')
   }
   if (!/^[0-9.,]$/.test(key)) return s
+  if (s.kind === 'gl') return glucoseInput(s, key === '.' ? ',' : key)
   let field = orbitTarget(s)
   if (field === 'dia' && orbitAmbiguous(s) && /^[0-9]$/.test(key)) {
     if (!canFinishLower(s, Number(s.dia + key))) field = 'bpm'
     // Ноль не может начинать пульс, в 220/200 он однозначно относится к нижнему.
     else if (key !== '0') return { ...s, fork: key }
   }
-  const raw = (s.replace ? '' : s[field]) + (key === '.' ? ',' : key)
-  if (!(field === 'mmol' ? decimal : digits).test(raw)) return { ...s, reject: field }
+  const raw = (s.replace ? '' : s[field]) + key
+  if (!digits.test(raw)) return { ...s, reject: field }
   return { ...s, focus: field, [field]: raw, replace: false, reject: null }
 }
 
@@ -114,10 +144,11 @@ export function orbitStatus(s: OrbitInput): { valid: boolean; message: string; e
   if (s.reject) return pending(titles[s.reject] + ' · проверьте ввод и нажмите ⌫', true)
   if (s.replace) return pending('Введите заново или нажмите ⌫')
   if (s.kind === 'gl') {
-    if (!s.mmol) return pending('Введите сахар в ммоль/л')
-    if (s.mmol === '0') return pending('Добавьте запятую и десятые')
-    if (s.mmol.endsWith(',')) return pending('Добавьте цифру после запятой')
+    if (!s.mmol) return pending('56 → 5,6   ·   123 → 12,3')
+    if (s.glucoseKeys.length === 1) return pending('Добавьте ещё одну цифру')
+    if (/[.,]$/.test(s.mmol)) return pending('Добавьте цифру после запятой')
     if (!validGlucose(s.mmol)) return pending('Сахар · введите 0,6–50,0', true)
+    if (canExtendGlucose(s)) return complete('Для ' + s.glucoseKeys + ',0 нажмите 0')
     return complete('Сверьте с прибором')
   }
   for (const k of order) {

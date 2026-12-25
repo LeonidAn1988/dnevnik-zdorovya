@@ -1,5 +1,5 @@
 import { OrbitEntry } from '../orbit/OrbitEntry'
-import { orbitStatus } from '../logic/orbitEntry'
+import { canExtendGlucose, orbitStatus } from '../logic/orbitEntry'
 import { useEntryNumbers } from './useEntryNumbers'
 import { wheelSubmitError } from './WheelField'
 import type { Measurement } from '../types'
@@ -51,7 +51,6 @@ export function GlucoseEntry({
 }) {
   const whenLabelId = useId()
   const { input: draft, setInput, field, reset } = useEntryNumbers('gl', draftKey)
-  // В текстовом поле сохраняем разделитель пользователя, на клавиатуре «Орбиты» одна запятая.
   const input = orbit && draft.mmol.includes('.') ? { ...draft, mmol: draft.mmol.replace('.', ',') } : draft
   const value = input.mmol
   const setValue = field('mmol')
@@ -80,8 +79,11 @@ export function GlucoseEntry({
   // Запятая как десятичный разделитель — так набирают на русской раскладке.
   const mmol = Number(value.replace(',', '.'))
   const complete = orbitStatus(input).valid
-  const preview = complete && context ? classifyGlucose(mmol, context, targets) : null
-  const warning = complete ? glucoseAlertFor(mmol, targets) : null
+  // «12» может быть началом «123». Пауза между нажатиями не подтверждает 1,2.
+  const showPreview = complete && (!orbit || !canExtendGlucose(input))
+  const preview = showPreview && context ? classifyGlucose(mmol, context, targets) : null
+  const warning = showPreview ? glucoseAlertFor(mmol, targets) : null
+  const savedWarning = saved && orbit ? glucoseAlertFor(saved.mmol, targets) : null
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -146,6 +148,10 @@ export function GlucoseEntry({
         {десятичное(glucoseCeiling(saved.context, targets))}
       </div>
       <div className="muted">{GLUCOSE_SCALE_NOTE}</div>
+      {savedWarning && <div role="status">
+        <strong>{savedWarning.text}</strong>
+        <div className="muted">{ADVICE_NOTE}</div>
+      </div>}
     </ReadingReceipt>}
     <form className={orbit ? 'orbit-entry' : 'card'} data-measure-entry="glucose" onSubmit={submit}>
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>

@@ -13,7 +13,7 @@ export function useEntryNumbers(kind: OrbitKind, owner: string) {
     const reject = previous.reject === key ? null : previous.reject
     const replace = previous.replace && previous.focus !== key
     return {
-      ...previous, [key]: raw, fork, reject, replace,
+      ...previous, [key]: raw, glucoseKeys: '', fork, reject, replace,
       focus: fork ? 'dia' : replace || reject ? previous.focus : key,
     }
   })

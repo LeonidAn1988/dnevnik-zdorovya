@@ -188,7 +188,7 @@ try {
   await phone.locator('.orb-nav [data-group=diary]').click()
   await phone.locator('.orb-sections [data-route=glucose]').click()
   const form = phone.locator('form[data-measure-entry=glucose]')
-  for (const key of '5,6') await form.locator('button[data-key="' + key + '"]').tap()
+  for (const key of '56') await form.locator('button[data-key="' + key + '"]').tap()
   const expected = '5,6 ммоль/л'
   await form.locator('[data-meal="fasting"]').tap()
   const start = Date.now()

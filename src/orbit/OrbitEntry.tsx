@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { orbitAmbiguous, orbitFocus, orbitKey, orbitStatus, orbitTarget, type OrbitField, type OrbitInput } from '../logic/orbitEntry'
+import { canExtendGlucose, orbitAmbiguous, orbitFocus, orbitKey, orbitStatus, orbitTarget, type OrbitField, type OrbitInput } from '../logic/orbitEntry'
 import { describeWhen, measurementTime, toLocalInput } from '../logic/when'
 import { GLUCOSE_CONTEXT_ORDER, GLUCOSE_CONTEXT_SHORT, type GlucoseContext } from '../types'
 import { registerBackLayer } from '../ui/backLayers'
@@ -45,16 +45,32 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
   const [sheet, setSheet] = useState<'details' | 'edit' | null>(null)
   const modal = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const values = useRef<HTMLDivElement>(null)
   const title = useId()
   const status = orbitStatus(input)
   const target = orbitTarget(input)
   const ambiguous = orbitAmbiguous(input)
   const badTime = measurementTime(when) === null
   const canSave = !busy && status.valid && (bp || !!context) && !badTime
+  // Целое число из старой формы уже в ммоль/л. Явные десятые нужны
+  // только на экране, чтобы отличить его от цифр с автозапятой.
+  const displayed = !bp && !input.glucoseKeys && /^\d{1,2}$/.test(input.mmol)
+    ? { ...input, mmol: input.mmol + ',0' } : input
   const message = error || (badTime ? 'Проверьте время замера' : backup ? 'Цифры очищены'
-    : !bp && status.valid && !context ? 'Выберите момент замера' : status.message)
+    : !bp && status.valid && !context
+      ? canExtendGlucose(input) ? 'Ещё 0 для ' + input.glucoseKeys + ',0 · Выберите момент' : 'Выберите момент замера'
+      : status.message)
   const progress = fields.filter(key => input[key]).length / fields.length
   const time = empty && !fixedTime ? 'Сейчас' : describeWhen(when).replace(/^сегодня, /, '')
+
+  useLayoutEffect(() => {
+    // В WebKit после исчезновения подтверждения предыдущего замера
+    // прокрутка иногда остаётся на месте, а число уходит под шапку.
+    if (bp || sheet || !input.mmol || !values.current) return
+    const header = document.querySelector('.orb-bar')?.getBoundingClientRect().bottom ?? 0
+    const top = values.current.getBoundingClientRect().top
+    if (top < header) window.scrollBy({ top: top - header - 8, behavior: 'instant' })
+  }, [bp, input.mmol, sheet])
 
   useLayoutEffect(() => {
     const el = modal.current
@@ -82,8 +98,8 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
   }
   function keyboard(event: KeyboardEvent) {
     if (sheet || event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing) return
-    const key = event.key === 'Backspace' ? 'back' : event.key === '/' ? 'next' : event.key
-    if (!/^(?:[0-9.,]|back|next)$/.test(key)) return
+    const key = event.key === 'Backspace' ? 'back' : bp && event.key === '/' ? 'next' : event.key
+    if (!/^(?:[0-9.,]|back|next)$/.test(key) && (bp || !/^[+\-−/eEеЕ]$/.test(key))) return
     event.preventDefault()
     if (!event.repeat || key === 'back') press(key)
   }
@@ -97,12 +113,12 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
           <Mark name="clock" size={18}/>{time}<Mark name={hasDetails ? 'page' : 'controls'} size={18}/>
         </button>
       </div>
-      <div className="oe-values" role="group" aria-label="Показания. Нажмите для исправления">
+      <div ref={values} className="oe-values" role="group" aria-label="Показания. Нажмите для исправления">
         {fields.map(k => <button key={k} type="button" data-field={k} aria-pressed={target === k}
           className={input.replace && input.focus === k ? 'selected' : k === 'bpm' && !input.bpm && input.focus !== k ? 'optional' : ''}
-          aria-label={`${label[k]}, ${input[k] ? input[k] + ' ' + unit[k] : k === 'bpm' ? 'необязательно' : 'не указано'}. Исправить`}
+          aria-label={`${label[k]}, ${displayed[k] ? displayed[k] + ' ' + unit[k] : k === 'bpm' ? 'необязательно' : 'не указано'}. Исправить`}
           onClick={() => focus(k)}>
-          <span>{label[k]}</span><strong key={input[k]}>{input[k] || '—'}</strong><small>{unit[k]}</small>
+          <span>{label[k]}</span><strong key={displayed[k]}>{displayed[k] || '—'}</strong><small>{unit[k]}</small>
         </button>)}
       </div>
       <div className="coast" style={{ '--progress': progress } as CSSProperties} aria-hidden="true">{coast}</div>
@@ -145,7 +161,9 @@ export function OrbitEntry({ input, onChange, when, fixedTime, onTime, busy, err
           </div>
         </aside>
       </div>
-      <button className="oe-save" type="submit" disabled={!canSave}><Mark name="check"/>{busy ? 'Сохранение…' : 'Записать'}</button>
+      <button className="oe-save" type="submit" disabled={!canSave}>
+        <Mark name="check"/>{busy ? 'Сохранение…' : !bp && status.valid ? 'Записать ' + displayed.mmol : 'Записать'}
+      </button>
     </div>
     {sheet && <dialog className="orb-dialog oe-dialog" ref={modal} aria-labelledby={title}
       onClose={event => { if (!event.currentTarget.open) setSheet(null) }}

@@ -48,6 +48,88 @@ function combinations() {
   console.log('  ok   Все пары без пульса', pairs, 'с пульсом', readings, 'недопустимые пары', rejected)
 }
 
+function glucoseEntry() {
+  const empty = () => emptyOrbitInput('gl')
+  const input = text => type(empty(), text)
+  const back = state => orbitKey(state, 'back')
+  const expectValue = (state, expected, raw) => {
+    assert(valid(state), raw)
+    assert.equal(state.mmol, expected, raw)
+  }
+
+  // Перебор по длине включает все ведущие нули. Допустимы только 06…99 и 100…500.
+  let total = 0, accepted = 0
+  for (let length = 1; length <= 4; length++) {
+    for (let n = 0; n < 10 ** length; n++) {
+      const raw = String(n).padStart(length, '0')
+      const state = input(raw)
+      const allowed = (length === 2 && n >= 6) || (length === 3 && n >= 100 && n <= 500)
+      if (allowed) {
+        expectValue(state, Math.floor(n / 10) + ',' + n % 10, raw)
+        accepted++
+      } else {
+        assert(!valid(state), 'Недопустимый ввод сахара ' + raw)
+      }
+      total++
+    }
+  }
+  assert.equal(total, 11110)
+  assert.equal(accepted, 495)
+  console.log('  ok   Автозапятая сахара, проверено цифровых строк', total, 'допустимых', accepted)
+
+  for (let n = 6; n <= 500; n++) {
+    const digits = String(n).padStart(2, '0')
+    const expected = digits.slice(0, -1) + ',' + digits.at(-1)
+    for (const separator of [',', '.']) {
+      const raw = expected.replace(',', separator)
+      const explicit = input(raw)
+      expectValue(explicit, expected, raw)
+      const unfinished = back(explicit)
+      assert.equal(unfinished.mmol, expected.slice(0, -1), raw)
+      assert(!valid(unfinished), raw)
+      expectValue(orbitKey(unfinished, raw.at(-1)), expected, raw)
+      assert(!valid(orbitKey(explicit, '0')), 'Лишняя точность ' + raw + '0')
+    }
+  }
+  console.log('  ok   Все 495 значений с явной точкой и запятой, удаление и повторный ввод десятых')
+
+  for (const raw of ['', '0,5', '5,', '12.', '50,', '50,1', '05,6', '5,,6', '5..6', '5.,6', '5,.6', '5,6.', '5,67', '12.34',
+    '-56', '−56', '+56', '1e2', '1Е2', '5/6', '12-3']) {
+    assert(!valid(input(raw)), 'Незавершённое или ошибочное число «' + raw + '»')
+  }
+  const auto = Object.freeze(input('123'))
+  const two = back(auto)
+  expectValue(two, '1,2', '123 → 12')
+  const one = back(two)
+  assert(!valid(one))
+  assert.deepEqual(back(one), empty())
+  expectValue(orbitKey(one, '0'), '1,0', '10')
+  expectValue(back(input('5.67')), '5,6', '5.67 → 5.6')
+  expectValue(back(input('1234')), '12,3', '1234 → 123')
+  // Текстовое поле старого оформления передаёт буквальное число, не клавиши.
+  const legacy = mmol => ({ ...empty(), mmol })
+  expectValue(back(legacy('123')), '12', '123 в обычной форме после удаления цифры')
+  assert.equal(back(legacy('12345')).mmol, '1234')
+  expectValue(back(back(legacy('5,678'))), '5,6', 'Исправление избыточной точности')
+  expectValue(type(legacy('12'), ',3'), '12,3', 'Продолжение обычного ввода')
+
+  // После замены старый способ расстановки запятой не должен влиять на новый.
+  for (const original of [auto, Object.freeze(input('12,3'))]) {
+    const editing = orbitFocus(original, 'mmol')
+    assert(!valid(editing))
+    expectValue(type(editing, '06'), '0,6', 'Замена на 06')
+    expectValue(type(editing, '500'), '50,0', 'Замена на 500')
+    expectValue(type(editing, '10.2'), '10,2', 'Замена на 10.2')
+    assert(!valid(type(editing, '5')))
+  }
+  for (const state of [auto, input('5,6'), input('5,'), input('056'), input('1234'), input('5,,6')]) {
+    const cleared = orbitKey(state, 'clear')
+    assert.deepEqual(cleared, empty())
+    expectValue(type(cleared, '56'), '5,6', '56 после сброса')
+  }
+  console.log('  ok   Лишние знаки, возврат через автоматическую запятую, замена числа и сброс')
+}
+
 export function run() {
   const now = new Date(2026, 9, 15, 13, 30, 45).getTime()
   assert.equal(measurementTime('2026-10-15T13:30', now), now - 45000)
@@ -105,16 +187,7 @@ export function run() {
   assert.deepEqual(values(type(orbitFocus(overflow, 'bpm'), '71')), ['128', '82', '71'])
   console.log('  ok   Замена одного поля, возврат через границу и защита от лишней цифры')
 
-  const glucose = text => type(emptyOrbitInput('gl'), text)
-  for (const raw of ['0,6', '5,6', '5.6', '12', '10,2', '50,0']) {
-    const v = glucose(raw)
-    assert(valid(v))
-    assert.equal(v.mmol, raw.replace('.', ','))
-  }
-  for (const raw of ['0,5', '5,', '5,,6', '5,67', '50,1', '56', '01', '']) assert(!valid(glucose(raw)), raw)
-  assert.equal(orbitKey(glucose('5.67'), 'back').mmol, '5,6')
-  console.log('  ok   Явная десятичная часть, одинаковый ввод точки и запятой')
-
+  glucoseEntry()
   combinations()
   return 0
 }

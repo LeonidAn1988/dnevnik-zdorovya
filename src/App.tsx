@@ -9,6 +9,7 @@ import { MMOL_PER_MG_DL } from './cgm/metrics'
 import { OrbitBar } from './ui/OrbitBar'
 import { OrbitEditor } from './orbit/OrbitEditor'
 import { OrbitEditContext } from './ui/EditRow'
+import { useDayOpening } from './orbit/opening'
 import { OrbitHome } from './orbit/Home'
 import { useMeasurementNavigation } from './ui/useMeasurementNavigation'
 import { momentOf } from './logic/days'
@@ -1346,6 +1347,7 @@ export default function App() {
     repeat: settings.remindersRepeat,
     ready,
     onOpen: (day, about, owner) => {
+      skipForReminder()
       const id = redirectPerson(owner, settingsRef.current.mergedPeople)
       if (owner && (!id || !settingsRef.current.people.some(p => p.id === id))) return
       if (id) updateSettings(prev => ({ ...prev, activePerson: id }))
@@ -1370,6 +1372,7 @@ export default function App() {
     // и TypeScript не заметил бы потерю: проверка сквозной проводки — в тестах
     // `medicinesForReminder`, а не здесь.
     onTaken: (day, slot, person, expected) => {
+      skipForReminder()
       openedByReminder.current = true
       void handleReminderTaken(day, slot, person, expected).catch(error => {
         setSaveFailed(error instanceof Error ? error.message : String(error))
@@ -1405,6 +1408,9 @@ export default function App() {
   /** Закрыли вопрос, не ответив: до перезапуска молчим, при следующем спросим. */
   const [отложилиЧей, setОтложилиЧей] = useState(false)
   const спроситьЧей = !отложилиЧей && (joiningFromPhone || (!family.busy && shouldAskWhose(settings)))
+  const { opening, skipForReminder } = useDayOpening(ready,
+    orbit && tab === 'overview' && !showOnboarding && !спроситьЧей && !идущийКурс && !слияние && !notificationsOpen
+      ? person?.id ?? null : null)
   const deviceUser = deviceUserOf(person)
 
   /**
@@ -2200,7 +2206,7 @@ export default function App() {
 
       {orbit && tab === 'overview' && person && (
         <>
-          <OrbitHome key={person.id} person={person.id} name={profileName}
+          <OrbitHome opening={opening} key={person.id} person={person.id} name={profileName}
             sections={{ ...settings.sections, glucose: showGlucose }} now={Date.now()}
             sensor={archivePoint && showGlucose ? {
               person: person.id, status: 'archive', measuredAt: archivePoint.ts,

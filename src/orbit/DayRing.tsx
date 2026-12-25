@@ -7,6 +7,7 @@ import {
   type CSSProperties,
   type PointerEvent,
 } from 'react'
+import { useOpeningMinute, type Opening } from './opening'
 import { Landscape, skyAt } from './Landscape'
 import { Mark } from './Mark'
 import {
@@ -74,12 +75,8 @@ function SensorFace({ sensor, now, progress }: { sensor: OrbitSensor; now: numbe
 }
 
 const icons = { glucose: 'drop', pill: 'pill', bp: 'pulse' } as const
-// The night palette returns along the dark end of the same colour scale.
-// Keep the moon and cloud paths continuous across the midnight seam.
 export function daySky(hour: number) {
-  if (hour >= 5) return skyAt(hour, true)
-  const base = skyAt(22 - hour * 0.3, true)
-  return { ...base, hour: 24 - hour * 3.8, night: 1, day: 0, stars: 1, phase: 'night' }
+  return skyAt(hour, true)
 }
 const motionQuery = '(prefers-reduced-motion: reduce)'
 const reduced = () => matchMedia(motionQuery).matches
@@ -312,7 +309,27 @@ export function PreviewControls({ preview, now }: { preview: Preview; now: strin
   )
 }
 
+// Разметка циферблата постоянна, не пересоздаём её для каждого кадра.
+const ticks = Array.from({ length: 96 }, (_, k) => {
+  const a = k * 3.75,
+    p = point(a, 130),
+    q = point(a, k % 4 === 0 ? 145 : 137)
+  return (
+    <line
+      key={k}
+      x1={p.x}
+      x2={q.x}
+      y1={p.y}
+      y2={q.y}
+      stroke="#fff"
+      strokeWidth={k % 4 ? 1 : 1.75}
+      strokeOpacity={k % 4 ? 0.42 : 0.9}
+    />
+  )
+})
+
 type Props = ReturnType<typeof useDayMotion> & {
+  opening?: Opening | null
   sensor: OrbitSensor | null
   timestamp: number
   saving: boolean
@@ -329,6 +346,7 @@ type Props = ReturnType<typeof useDayMotion> & {
   restore: (i: number, instant?: boolean) => void
 }
 export function DayRing({
+  opening = null,
   timestamp,
   saving,
   sound,
@@ -376,9 +394,10 @@ export function DayRing({
     return nodes[position].ids.concat(matches[position].flatMap((j) => nodes[j].ids))
   }
   const viewing = preview.view !== null
-  const minutes = preview.view ?? minute(now)
+  const intro = useOpeningMinute(opening, viewing || preview.manual || saving || !!fan || busy)
+  const minutes = preview.view ?? intro ?? minute(now)
   const sky = daySky(minutes / 60)
-  const marker = point(minutes / 4, 111)
+  const marker = point(minutes / 4, 115)
   const pin = point(angle, 126)
   const progress = dayDone ? 'День завершён' : total ? 'Готово ' + done + ' из ' + total : empty
   const style = {
@@ -453,7 +472,7 @@ export function DayRing({
       ?.focus({ preventScroll: true })
   }
   return (
-    <div className="scene day-scene" data-slots={events.length} data-viewing={viewing}>
+    <div className="scene day-scene" data-day-intro={intro === null ? undefined : Math.floor(intro)} data-slots={events.length} data-viewing={viewing}>
       <div className="sky" data-phase={sky.phase} style={style}>
         <Landscape sky={sky} panorama />
         <div
@@ -506,45 +525,14 @@ export function DayRing({
               cy="180"
               r="115"
               pathLength="1440"
+              className="day-elapsed"
               stroke="url(#day-elapsed)"
               strokeWidth="4"
               transform={'rotate(' + midnightBearing + ' 180 180)'}
               strokeDasharray={minutes + ' 1440'}
               strokeLinecap="round"
             />
-            {Array.from({ length: 96 }, (_, k) => {
-              const a = k * 3.75,
-                p = point(a, 130),
-                q = point(a, k % 4 === 0 ? 145 : 137)
-              return (
-                <line
-                  key={k}
-                  x1={p.x}
-                  x2={q.x}
-                  y1={p.y}
-                  y2={q.y}
-                  stroke="#fff"
-                  strokeWidth={k % 4 ? 1 : 1.75}
-                  strokeOpacity={k % 4 ? 0.42 : 0.9}
-                />
-              )
-            })}
-            {[0, 6, 12, 18].map((h) => {
-              const p = point(h * 15, sensor && !viewing ? 102 : 94)
-              return (
-                <text
-                  key={h}
-                  x={p.x}
-                  y={p.y + 5.5}
-                  fill="#dfebff"
-                  textAnchor="middle"
-                  fontSize="16"
-                  fontWeight="540"
-                >
-                  {String(h).padStart(2, '0')}
-                </text>
-              )
-            })}
+            {ticks}
             {nodes.map((node, position) =>
               node.ids.map((i) => {
                 const anchor = point(angles[i], 126),
@@ -578,10 +566,30 @@ export function DayRing({
               />
             )}
             <g data-clock-minute={Math.floor(minutes)} transform={'translate(' + marker.x + ' ' + marker.y + ')'}>
+              {intro !== null && <circle r="31" fill="url(#day-beacon)" />}
               <circle r="20" fill="url(#day-beacon)" />
               <circle r="7" fill="#fff6c1" stroke="#713e44" strokeWidth="1.2" />
-              {sky.phase === 'night' && <circle r="6.8" cx="3.2" cy="-2" fill="#28345f" />}
+              <circle r="6.8" cx="3.2" cy="-2" fill="#28345f" opacity={sky.night} />
             </g>
+            {[0, 6, 12, 18].map((h) => {
+              const p = point(h * 15, sensor && !viewing ? 102 : 94)
+              return (
+                <text
+                  key={h}
+                  x={p.x}
+                  y={p.y + 5.5}
+                  fill="#dfebff"
+                  stroke="var(--paper)"
+                  strokeWidth="2"
+                  paintOrder="stroke"
+                  textAnchor="middle"
+                  fontSize="16"
+                  fontWeight="540"
+                >
+                  {String(h).padStart(2, '0')}
+                </text>
+              )
+            })}
           </svg>
           {sensor && !viewing ? (
             <SensorFace now={timestamp} sensor={sensor} progress={progress} />
@@ -592,9 +600,9 @@ export function DayRing({
               onClick={() => (viewing ? preview.stop() : preview.start())}
               data-preview={viewing}
             >
-              <span>{viewing ? 'Просмотр' : 'Сейчас'}</span>
+              <span>{viewing ? 'Просмотр' : intro !== null ? 'Ход дня' : 'Сейчас'}</span>
               <strong>{displayTime(minutes)}</strong>
-              <span className="orbit-dial-index">{progress}</span>
+              <span className="orbit-dial-index">{intro !== null ? 'Сейчас ' + now : progress}</span>
             </button>
           )}
           {nodes.map((node, position) => {

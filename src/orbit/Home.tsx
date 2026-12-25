@@ -7,6 +7,7 @@ import { quantity } from './course-description'
 import { today, value, clock, type Dose, type Work, type Group, type OrbitSchedule } from './model'
 import { taskLabel } from './fan'
 import { useDraftState } from '../ui/useDraftState'
+import type { Opening } from './opening'
 import { DayRing, PreviewControls, useDayMotion, usePreview, type OrbitSensor } from './DayRing'
 import { DayHistory, DayLog, keepUnit, readingEntry } from './DayHistory'
 import { Mark, type Symbol as Glyph } from './Mark'
@@ -24,6 +25,7 @@ function subscribeDesktop(notify: () => void) {
 type Route = 'bp' | 'glucose' | 'intake' | 'cabinet' | 'report' | 'labs' | 'notifications' | 'settings'
 type Shortcut = 'bp' | 'glucose' | 'scheduled'
 export interface OrbitHomeProps extends OrbitSchedule {
+  opening?: Opening | null
   name: string
   sensor?: OrbitSensor | null
   sensorSummary?: ReactNode
@@ -711,6 +713,7 @@ function DayView(
           <DayRing
             {...motion}
             timestamp={now}
+            opening={p.opening}
             sensor={sensor}
             saving={saving}
             select={choose}

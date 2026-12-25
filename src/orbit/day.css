@@ -60,6 +60,18 @@
 :where(.orbit-home) .day-grip,:where(.orbit-home) .day-face {position:absolute;inset:0;width:100%;height:100%}
 :where(.orbit-home) .day-grip {clip-path:circle(50%);touch-action:pinch-zoom}
 :where(.orbit-home) .day-face {pointer-events:none;filter:drop-shadow(0 6px 6px #10142f47)}
+.orbit-home .day-scene[data-day-intro] .day-elapsed {
+  stroke:color-mix(in srgb, var(--glow) 90%, white);
+  stroke-width:5;
+}
+:root[data-theme=light] .orbit-home .day-scene[data-day-intro] .day-elapsed {
+  stroke:color-mix(in srgb,var(--glow) 58%,#382338);
+}
+@media (prefers-color-scheme:light) {
+  :root:not([data-theme=dark]) .orbit-home .day-scene[data-day-intro] .day-elapsed {
+    stroke:color-mix(in srgb,var(--glow) 58%,#382338);
+  }
+}
 .orbit-home .day-center {
   position:absolute;
   top:50%;

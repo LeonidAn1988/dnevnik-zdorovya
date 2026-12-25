@@ -26,14 +26,17 @@ function blend(from: string, to: string, t: number) {
   return 'rgb(' + part(0) + ',' + part(2) + ',' + part(4) + ')'
 }
 export function skyAt(hour: number, overnight = false) {
+  // От полуночи до рассвета возвращается ночная палитра. Светила же
+  // продолжают идти по местному времени, иначе ночью восходило солнце.
+  const paletteHour = overnight && hour < 5 ? 22 - hour * 0.3 : hour
   const colours = overnight ? fullDay : stops
   const i = Math.max(
     1,
-    colours.findIndex(([h]) => h >= Math.min(22, hour))
+    colours.findIndex(([h]) => h >= Math.min(22, paletteHour))
   )
   const a = colours[i - 1],
     b = colours[i]
-  const t = clamp((hour - a[0]) / (b[0] - a[0]))
+  const t = clamp((paletteHour - a[0]) / (b[0] - a[0]))
   const palette = a.slice(1).map((hex, k) => blend(String(hex), String(b[k + 1]), t))
   const [high, mid, low, glow, ridge, hills, water, ice] = palette
   const night = overnight && hour < 7 ? clamp((7 - hour) / 2) : clamp((hour - 18.5) / 2)
@@ -98,15 +101,21 @@ const Trees = memo(function Trees({ panorama }: { panorama: boolean }) {
   )
 })
 
+export function lightAt(hour: number, night: number) {
+  const sunX = 213 + (hour - 12.5) * 16
+  const sunY = 57 + 2.03 * (hour - 12.5) ** 2
+  const midnight = hour < 12 ? hour : hour - 24
+  const moonX = 216 - midnight * 18
+  const moonY = 45 + 1.8 * (midnight - 0.65) ** 2
+  const sun = clamp(19.25 - hour) * (hour < 7 ? 1 - night : 1)
+  const reflection = sunX * (1 - night) + moonX * night
+  return { sunX, sunY, moonX, moonY, sun, reflection }
+}
+
 export function Landscape({ sky, panorama = false }: { sky: ReturnType<typeof skyAt>; panorama?: boolean }) {
   const prefix = useId()
   const { hour, night, day, stars, glow, ridge, hills, water, ice } = sky
-  const sunX = 213 + (hour - 12.5) * 16
-  const sunY = 57 + 2.03 * (hour - 12.5) ** 2
-  const moonX = 317 - night * 45
-  const moonY = 125 - night * 54 - Math.max(0, hour - 20.5) * 7
-  const sun = clamp(19.25 - hour) * (panorama && hour < 7 ? 1 - night : 1)
-  const reflection = sunX * (1 - night) + moonX * night
+  const { sunX, sunY, moonX, moonY, sun, reflection } = lightAt(hour, night)
   // Continuous paths keep the mountain gradients seamless on wider screens.
   const extend = (sides: string) => (panorama ? sides : '')
   return (
@@ -160,7 +169,7 @@ export function Landscape({ sky, panorama = false }: { sky: ReturnType<typeof sk
         <g
           fill={ice}
           opacity={0.21 + 0.43 * day - 0.16 * night}
-          transform={'translate(' + (hour - 12) * 4 + ' 0)'}
+          transform={'translate(' + Math.sin((hour - 12) * Math.PI / 12) * 22 + ' 0)'}
         >
           <path
             d={
@@ -242,7 +251,7 @@ export function Landscape({ sky, panorama = false }: { sky: ReturnType<typeof sk
           <ellipse rx="65" ry="29" fill={'url(#' + prefix + 'wake)'} cy="2" opacity=".56" />
           <path
             d="M-35 1H29M-22 4H8M13 4H21M-16 7H29M-27 10H15M-14 14H23M-7 18H9M16 18H20M-16 22H4M0 26H13M-10 30H2"
-            stroke={night > 0.5 ? '#e4faff' : '#fff3cf'}
+            stroke={blend('fff3cf', 'e4faff', night)}
             strokeWidth="1.6"
             strokeLinecap="round"
           />

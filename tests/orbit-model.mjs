@@ -9,6 +9,8 @@ const bundle = await build({
     export * from './src/orbit/model'
     export * from './src/orbit/day-ring'
     export * from './src/orbit/fan'
+    export { openingMinute, newVisit } from './src/orbit/opening'
+    export { skyAt, lightAt } from './src/orbit/Landscape'
   `,
   },
   bundle: true,
@@ -16,11 +18,44 @@ const bundle = await build({
   write: false,
   logLevel: 'error',
 })
-const { today, point, pack, markerRadius, neighbours, choices, fanLayout } = await import(
+const { today, point, pack, markerRadius, neighbours, choices, fanLayout, openingMinute, newVisit, skyAt, lightAt } = await import(
   'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
 )
 
 const at = (hours, minutes = 0, seconds = 0) => new Date(2026, 7, 15, hours, minutes, seconds).getTime()
+// Анимация охватывает только уже прошедшее время. Проверяем каждую
+// минуту суток, в том числе за минуту до и сразу после полуночи.
+assert.equal(openingMinute(0, 0), null)
+for (let to = 1; to < 1440; to++) {
+  assert.equal(openingMinute(to, 0), 0)
+  assert.equal(openingMinute(to, 200), 0)
+  let last = 0
+  for (let ms = 220; ms < 4500; ms += 16) {
+    const current = openingMinute(to, ms)
+    if (current === null) break
+    assert(current >= last && current <= to)
+    last = current
+  }
+  assert(to - last < 4)
+  assert.equal(openingMinute(to, 4500), null)
+}
+assert.equal(newVisit(at(7), at(7,14,59)), false)
+assert.equal(newVisit(at(7), at(7,15)), true)
+assert.equal(newVisit(at(23,59), at(24)), true)
+const light = hour => lightAt(hour, skyAt(hour, true).night)
+for (let m = 0; m <= 300; m++) {
+  const hour = m / 60
+  const sky = skyAt(hour, true)
+  assert.equal(sky.hour, hour)
+  assert.equal(sky.night, 1)
+  assert.equal(light(hour).sun, 0)
+  if (m) assert(light(hour).moonX < light((m - 1) / 60).moonX)
+}
+assert.equal(light(12).sun, 1)
+assert.equal(light(21).sun, 0)
+assert.deepEqual(skyAt(24,true).style, skyAt(0,true).style)
+for (const key of ['moonX', 'moonY', 'reflection']) assert.equal(light(24)[key], light(0)[key])
+console.log('✓ Орбита. Старт во все 1440 минут суток, фон, ночное небо и траектория через полночь.')
 const base = {
   person: 'p1',
   now: at(12, 1),

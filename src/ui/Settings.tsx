@@ -88,6 +88,23 @@ function DisplayScreen({ settings, onPatch, onBack }: Общее & { onBack: () 
     ? { ...item, title: 'Сегодня', hint: 'план на день и записи за прошлые даты' }
     : item)
 
+  const startScreen = (
+    <div style={{ marginTop: 'var(--space-5)' }}>
+      <div className="tile__label" style={{ marginBottom: 'var(--space-2)' }}>
+        С чего открывать приложение
+      </div>
+      {/* Тоже чипами: разделов до пяти, и «Приём лекарств» в равной доле
+          не умещается. */}
+      <div className="segmented segmented--chips" role="group" aria-label="Стартовый экран">
+        {видимые.map((key) => (
+          <button key={key} aria-pressed={settings.startTab === key} onClick={() => onPatch({ startTab: key })}>
+            {sections.find((item) => item.key === key)?.title ?? 'Сахар'}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+
   return (
     <div className="stack">
       <BackBar onBack={onBack} />
@@ -97,13 +114,14 @@ function DisplayScreen({ settings, onPatch, onBack }: Общее & { onBack: () 
           <h2>Текст и оформление</h2>
         </div>
 
-        <AppearanceChooser value={settings.interfaceStyle} onApply={interfaceStyle => onPatch({ interfaceStyle })} />
+        {orbit && startScreen}
         {orbit && !settings.sections.overview && <div className="stack">
           <p>Раздел «Сегодня» скрыт. В нём можно открыть весь день и посмотреть записи за прошлые даты.</p>
           <button type="button" className="btn" onClick={() => onPatch(toggleSection(settings, 'overview', true))}>
             Показать «Сегодня»
           </button>
         </div>}
+        <AppearanceChooser value={settings.interfaceStyle} onApply={interfaceStyle => onPatch({ interfaceStyle })} />
         <details open={!isConceptStyle(settings.interfaceStyle)} className="appearance-legacy">
           <summary>Прежние режимы интерфейса</summary>
           <DisplayPresets settings={settings} onPatch={onPatch} />
@@ -175,20 +193,7 @@ function DisplayScreen({ settings, onPatch, onBack }: Общее & { onBack: () 
             Записи скрытого раздела сохраняются. Дневник сахара включается в «Целях давления и сахара».
           </p>
 
-          <div style={{ marginTop: 'var(--space-5)' }}>
-            <div className="tile__label" style={{ marginBottom: 'var(--space-2)' }}>
-              С чего открывать приложение
-            </div>
-            {/* Тоже чипами: разделов до пяти, и «Приём лекарств» в равной доле
-                не умещается. */}
-            <div className="segmented segmented--chips" role="group" aria-label="Стартовый экран">
-              {видимые.map((key) => (
-                <button key={key} aria-pressed={settings.startTab === key} onClick={() => onPatch({ startTab: key })}>
-                  {sections.find((item) => item.key === key)?.title ?? 'Сахар'}
-                </button>
-              ))}
-            </div>
-          </div>
+          {!orbit && startScreen}
         </details>
       </div>
     </div>

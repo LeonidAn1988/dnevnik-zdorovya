@@ -422,6 +422,6 @@ export { newMedicineUnits } from '../src/logic/packaging'
 export { createMealTimer, reconcileMealTimers, timerReminder, stockEntries, stockReminders, doseEntries } from '../src/logic/mealTimers'
 export { reminderPeopleOf } from '../src/logic/reminderAudience'
 
-export { createGlucoseTimer, glucoseTimerReminder, glucoseTimerEntry } from '../src/logic/glucoseTimers'
+export { createGlucoseTimer, glucoseTimerReminder, glucoseTimerEntry, glucoseTimerStates } from '../src/logic/glucoseTimers'
 
 export { DESTINATION_GROUPS, groupOf, defaultRoute } from '../src/logic/destinations'

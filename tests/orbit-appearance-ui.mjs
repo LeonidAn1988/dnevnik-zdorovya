@@ -90,12 +90,13 @@ async function checkDraft(page) {
   }
 }
 
-async function checkChoices(page, selected) {
+async function checkChoices(page, selected, onboarding = false) {
   await page.evaluate(() => document.fonts.ready)
   assert.deepEqual(await page.locator('.appearance-choice strong').allTextContents(), Object.values(titles))
   assert.equal(await page.locator('.appearance-choice[aria-pressed=true]').count(), 1)
   assert.equal(await choice(page, selected).getAttribute('aria-pressed'), 'true')
-  assert.ok(await button(page, 'Применить оформление').isDisabled())
+  if (onboarding) assert.equal(await button(page, 'Применить оформление').count(), 0)
+  else assert.ok(await button(page, 'Применить оформление').isDisabled())
   const problems = await page.locator('.appearance-choice').evaluateAll((cards) =>
     cards.flatMap((card) => {
       const box = card.getBoundingClientRect()
@@ -166,10 +167,14 @@ async function checkPalette(page, theme, auto) {
 try {
   const fresh = await open(390)
   await button(fresh, 'Дальше').click()
-  await checkChoices(fresh, 'rhythm')
-  await apply(fresh, 'orbit')
-  await button(fresh, 'Готово').click()
+  await checkChoices(fresh, 'rhythm', true)
+  const cached = await fresh.evaluate(() => localStorage.getItem('interfaceStyle'))
+  await choice(fresh, 'orbit').click()
+  await fresh.locator('html[data-interface=orbit]').waitFor()
+  assert.equal(await fresh.evaluate(() => localStorage.getItem('interfaceStyle')), cached)
+  await button(fresh, 'Готово · Орбита').click()
   await fresh.locator('.app[data-style=orbit]').waitFor()
+  await fresh.waitForFunction(() => localStorage.getItem('interfaceStyle') === 'orbit')
   assert.equal((await diary(fresh)).interfaceStyle, 'orbit')
   await fresh.close()
   console.log('ok onboarding · Ритм по умолчанию, Орбита по выбору')

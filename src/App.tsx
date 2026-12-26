@@ -277,6 +277,19 @@ export default function App() {
   const [cabinetPerson, setCabinetPerson] = useState<string | null>(null)
   const [period, setPeriod] = useState<PeriodKey>('30d')
   const [periodNow, setPeriodNow] = useState(() => Date.now())
+  // Срок таймера может наступить между минутными обновлениями «Сегодня».
+  // Обновляем план в этот момент и после возврата из фона, без секундного
+  // опроса всего приложения.
+  useEffect(() => {
+    let next = Infinity
+    for (const timer of settings.glucoseTimers ?? []) {
+      if (timer.cancelledAt === undefined && timer.dueAt > periodNow) next = Math.min(next, timer.dueAt)
+    }
+    if (!Number.isFinite(next)) return
+    const wait = Math.max(1, Math.min(2_147_483_647, next - Date.now() + 1))
+    const id = window.setTimeout(() => setPeriodNow(Date.now()), wait)
+    return () => window.clearTimeout(id)
+  }, [periodNow, settings.glucoseTimers])
   useEffect(() => {
     const refreshPeriod = () => { if (document.visibilityState === 'visible') setPeriodNow(Date.now()) }
     const timer = window.setInterval(refreshPeriod, 60_000)
@@ -1296,7 +1309,7 @@ export default function App() {
     settings.people.some(p => p.id === timer.person) &&
     regimens.some(r => r.id === timer.regimenId && (r.stoppedAt === undefined ||
       (notificationsNow < r.stoppedAt && (timer.kind === 'eat' || timer.dueAt < r.stoppedAt)))))
-  const validGlucoseTimers = (settings.glucoseTimers ?? []).filter(t => !t.cancelledAt && settings.people.some(p => p.id === t.person))
+  const validGlucoseTimers = (settings.glucoseTimers ?? []).filter(t => t.cancelledAt === undefined && settings.people.some(p => p.id === t.person))
   const glucoseNotificationTimers = validGlucoseTimers.filter(t => selectedReminderPeople.includes(t.person))
   const notificationTimers = validTimers.filter(t => selectedReminderPeople.includes(t.person))
   // Filter recipients, not consumption: a shared pack still serves every course.
@@ -1408,8 +1421,8 @@ export default function App() {
   /** Закрыли вопрос, не ответив: до перезапуска молчим, при следующем спросим. */
   const [отложилиЧей, setОтложилиЧей] = useState(false)
   const спроситьЧей = !отложилиЧей && (joiningFromPhone || (!family.busy && shouldAskWhose(settings)))
-  const { opening, skipForReminder } = useDayOpening(ready,
-    orbit && tab === 'overview' && !showOnboarding && !спроситьЧей && !идущийКурс && !слияние && !notificationsOpen
+  const { opening, skipForReminder } = useDayOpening(ready && !showOnboarding,
+    orbit && tab === 'overview' && !спроситьЧей && !идущийКурс && !слияние && !notificationsOpen
       ? person?.id ?? null : null)
   const deviceUser = deviceUserOf(person)
 
@@ -1762,7 +1775,7 @@ export default function App() {
     for (let attempt = 0; attempt < 3; attempt++) {
       const current = settingsRef.current
       const matches = (t: NonNullable<typeof original>) => t.id === timerId && t.person === owner &&
-        t.dueAt === original.dueAt && !t.cancelledAt && t.linkedReadingId === original.linkedReadingId
+        t.dueAt === original.dueAt && t.cancelledAt === undefined && t.linkedReadingId === original.linkedReadingId
       if (current.activePerson !== owner || !current.glucoseTimers?.some(matches)) break
       const next = { ...current, glucoseTimers: current.glucoseTimers.map(t =>
         matches(t) ? { ...t, linkedReadingId } : t) }
@@ -2177,7 +2190,13 @@ export default function App() {
           <GlucoseEntry orbit={orbit} owner={profileName} readings={glucoseAll} onCorrect={handleUpdate} key={person?.id ?? 'none'} draftKey={person?.id ?? 'none'} user={deviceUser} targets={glucoseTargets} initialContext={glucoseReminderHint === person?.id ? 'after-meal' : undefined} onAdd={async reading => { await handleAdd(reading, person?.id); setGlucoseReminderHint(null) }} />
           {undoBanner}
           {person && <CgmDemoEntry key={`demo:${person.id}`} person={person.id} profileName={profileName} />}
-          <GlucoseTimerControl timers={validGlucoseTimers.filter(t => t.person === settings.activePerson)} onStart={handleGlucoseTimer} onCancel={id => updateSettings(prev => ({...prev, glucoseTimers: (prev.glucoseTimers ?? []).map(t => t.id === id ? {...t,cancelledAt:Date.now()} : t)}))} />
+          <GlucoseTimerControl key={'glucose-timer:' + person?.id} person={person?.id ?? ''}
+            timers={validGlucoseTimers.filter(t => t.person === person?.id)} readings={glucoseAll}
+            onOpen={orbit ? openOrbitEdit : undefined} onLink={linkGlucoseTimer} onStart={handleGlucoseTimer}
+            onCancel={id => updateSettings(prev => ({
+              ...prev, glucoseTimers: (prev.glucoseTimers ?? []).map(t =>
+                t.person === person?.id && t.id === id && t.cancelledAt === undefined ? { ...t, cancelledAt: Date.now() } : t),
+            }))} />
           <div className="row no-print"><span>Показатели и история за период</span><PeriodPicker value={period} onChange={setPeriod} /></div>
           {glucoseSummary && <GlucoseTiles summary={glucoseSummary} targets={glucoseTargets} />}
           <div className="card">

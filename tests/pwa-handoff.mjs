@@ -75,8 +75,9 @@ async function openDiary(page, url) {
   assert.equal(response.status(), 200)
   assert.equal(await page.evaluate(() => isSecureContext), true)
   await page.locator('.app').waitFor()
-  const skip = page.getByRole('button', { name: 'Пропустить', exact: true })
-  if (await skip.count()) await skip.click()
+  const begin = page.getByRole('button', { name: 'Начать', exact: true })
+  await begin.or(page.locator('nav.tabs')).first().waitFor()
+  if (await begin.isVisible()) await begin.click()
   await page.locator('nav.tabs').waitFor()
 }
 

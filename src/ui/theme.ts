@@ -83,7 +83,7 @@ const LIGHT_PAGE = '#f0efec'
  * отрисовки — иначе экран успевает нарисоваться одним размером и прыгнуть на
  * другой. Читает дубликат тот же маленький скрипт в index.html.
  */
-export function applyDisplay(text: TextScale, density: Density, style: InterfaceStyle = 'classic'): void {
+export function applyDisplay(text: TextScale, density: Density, style: InterfaceStyle = 'classic', { preview = false } = {}): void {
   const root = document.documentElement
 
   if (text === 'normal') delete root.dataset.text
@@ -96,6 +96,10 @@ export function applyDisplay(text: TextScale, density: Density, style: Interface
   if (style !== 'classic') root.dataset.interface = style
   else delete root.dataset.interface
 
+  const theme = root.dataset.theme
+  paintBrowserChrome(theme === 'light' || theme === 'dark' ? theme : 'auto')
+  if (preview) return
+
   try {
     if (text === 'normal') localStorage.removeItem(TEXT_KEY)
     else localStorage.setItem(TEXT_KEY, text)
@@ -107,7 +111,4 @@ export function applyDisplay(text: TextScale, density: Density, style: Interface
     // Приватный режим может запретить хранилище: в этой сессии всё работает,
     // следующий запуск начнётся с обычного размера.
   }
-
-  const theme = root.dataset.theme
-  paintBrowserChrome(theme === 'light' || theme === 'dark' ? theme : 'auto')
 }

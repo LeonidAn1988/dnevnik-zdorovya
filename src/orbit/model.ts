@@ -8,6 +8,7 @@ import {
 } from '../types'
 import { planActiveOn, planTimes, slotWindows } from '../logic/course'
 import { startOfDay } from '../logic/days'
+import { glucoseTimerStates } from '../logic/glucoseTimers'
 import { dosesOn, plannedAt } from '../logic/medicines'
 import { plural } from '../logic/plural'
 import type { Dosing } from '../logic/regimen'
@@ -135,33 +136,9 @@ export function today({
     }
   }
   if (sections.glucose) {
-    const pending = glucoseTimers.filter(
-      (t) => t.person === person && t.cancelledAt === undefined && startOfDay(t.dueAt) === day
-    )
-    const eligible = records.filter((r) => r.kind === 'glucose' && r.context === 'after-meal')
-    const matched = new Map<string, Measurement>()
-    const used = new Set<string>()
-    // A real time match takes precedence. A different minute only counts
-    // after explicit association. Never rewrite a measurement or credit it twice.
-    for (const exact of [true, false])
-      for (const timer of pending) {
-        if (matched.has(timer.id)) continue
-        const reading = eligible.find(
-          (r) =>
-            !used.has(r.id) &&
-            (exact
-              ? Math.floor(r.ts / 60000) === Math.floor(timer.dueAt / 60000)
-              : timer.linkedReadingId === r.id && r.ts >= timer.dueAt)
-        )
-        if (reading) {
-          matched.set(timer.id, reading)
-          used.add(reading.id)
-        }
-      }
-    for (const timer of pending) {
+    const pending = glucoseTimers.filter((t) => startOfDay(t.dueAt) === day)
+    for (const { timer, reading, candidate, linked } of glucoseTimerStates(pending, records, person, now)) {
       const time = clock.format(timer.dueAt)
-      const reading = matched.get(timer.id)
-      const candidate = !reading ? eligible.find((r) => r.ts >= timer.dueAt && !used.has(r.id)) : undefined
       jobs.push({
         id: 'timer-' + timer.id,
         time,
@@ -169,7 +146,7 @@ export function today({
         title: labels.glucose,
         done: !!reading,
         candidate,
-        linked: !!reading && timer.linkedReadingId === reading.id,
+        linked,
         detail: reading ? value(reading) + ' · ' + clock.format(reading.ts) : 'Таймер после еды',
       })
     }

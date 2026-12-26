@@ -1,7 +1,7 @@
 /**
  * Знакомство при первом запуске.
  *
- * Два вопроса, оба пропускаемые, и оба — про предпочтения, а не про человека.
+ * Два вопроса про предпочтения. С первого шага можно сразу открыть дневник.
  * Выбираем нужные функции и читаемое оформление без возрастной анкеты:
  * потребности зрения и привычки работы с телефоном различаются в любом возрасте.
  *
@@ -14,12 +14,12 @@
  * записями, знакомиться уже не с чем.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { PURPOSE } from '../logic/disclaimer'
 import type { Settings as SettingsData, TextScale, Density, InterfaceStyle } from '../types'
 import { DisplayPresets } from './DisplayPresets'
 import { AppearanceChooser } from './AppearanceChooser'
-import { isConceptStyle } from '../logic/appearance'
+import { appearanceTitle, isConceptStyle } from '../logic/appearance'
 import { applyDisplay } from './theme'
 import { platform } from '../platform/ports'
 
@@ -62,7 +62,10 @@ export function Onboarding({
   const [размер, setРазмер] = useState<TextScale>(привычныйПоУмолчанию ? 'large' : settings.textScale)
   const [плотность, setПлотность] = useState<Density>(привычныйПоУмолчанию ? 'roomy' : settings.density)
   const [стиль, setСтиль] = useState<InterfaceStyle>(settings.interfaceStyle)
-  useEffect(() => applyDisplay(размер, плотность, стиль), [размер, плотность, стиль])
+  useEffect(() => applyDisplay(размер, плотность, стиль, { preview: true }), [размер, плотность, стиль])
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [шаг])
 
   function переключить(key: Что) {
     const next = new Set(выбрано)
@@ -71,36 +74,23 @@ export function Onboarding({
     setВыбрано(next)
   }
 
-  function завершить(применять: boolean) {
-    // «Пропустить» на втором шаге не должно отменять первый: человек уже
-    // ответил, что вести, и уже выбрал размер — он пропускает остаток, а не
-    // отказывается от сделанного. Размер к тому же уже применён к экрану:
-    // не сохранив его, приложение показывало бы одно, а помнило другое.
-    if (!применять && шаг === 1) {
-      // На первом шаге пропускать нечего: ответов ещё нет.
-      onApply({ onboarded: true, textScale: размер, density: плотность, interfaceStyle: стиль })
-      return
-    }
-
-    const bp = выбрано.has('bp')
-    const meds = выбрано.has('meds')
+  const пусто = выбрано.size === 0
+  function завершить() {
+    const bp = пусто || выбрано.has('bp')
+    const meds = пусто || выбрано.has('meds')
     const glucose = выбрано.has('glucose')
-
-    // Хотя бы один раздел обязан остаться: приложение без разделов — пустой
-    // экран без объяснений. Ничего не выбрал — оставляем всё как было.
-    const пусто = !bp && !meds && !glucose
+    // У «Орбиты» свой план на день даже без тонометра. Настройка
+    // прежних дневников и выбор стартовой вкладки здесь не меняются.
+    const overview = стиль === 'orbit' || bp
+    window.scrollTo({ top: 0, behavior: 'instant' })
     onApply({
       onboarded: true,
       textScale: размер,
       density: плотность,
       interfaceStyle: стиль,
-      ...(пусто
-        ? {}
-        : {
-            sections: { overview: bp, bp, glucose, intake: meds, cabinet: meds },
-            trackGlucose: glucose,
-            startTab: bp ? 'overview' : meds ? 'intake' : 'glucose',
-          }),
+      sections: { overview, bp, glucose, intake: meds, cabinet: meds },
+      trackGlucose: glucose,
+      startTab: overview ? 'overview' : meds ? 'intake' : 'glucose',
     })
   }
 
@@ -122,7 +112,7 @@ export function Onboarding({
         {шаг === 1 ? (
           <>
             <p className="muted" style={{ marginTop: 0 }}>
-              Лишние разделы уберём с глаз. Всё это меняется потом в настройках.
+              Выберите нужные разделы. Позже их можно изменить в настройках.
             </p>
             <div className="stack" style={{ gap: 'var(--space-2)' }}>
               {ЧТО_ВЕСТИ.map((item) => (
@@ -138,7 +128,8 @@ export function Onboarding({
           </>
         ) : (
           <>
-            <AppearanceChooser value={стиль} onApply={setСтиль} />
+            <AppearanceChooser value={стиль} onApply={setСтиль}
+              onboarding={выбрано.has('meds') ? 'Лекарства' : выбрано.has('bp') ? 'Давление' : 'Сахар'} />
             <details open={!isConceptStyle(стиль)}><summary>Прежние режимы</summary>
             <DisplayPresets settings={{ textScale: размер, density: плотность, interfaceStyle: стиль }} onPatch={patch => {
               setРазмер(patch.textScale)
@@ -160,28 +151,35 @@ export function Onboarding({
                 </button>
               ))}
             </div>
-            </details>
             <div className="sample">
-              <div style={{ fontSize: 'var(--fs-3)', fontWeight: 600 }}>Утренний приём — 08:00</div>
-              <div style={{ fontSize: 'var(--fs-2)', marginTop: 'var(--space-2)' }}>Периндоприл 5 мг, до еды</div>
-              <div className="muted" style={{ marginTop: 'var(--space-1)' }}>так будет выглядеть текст</div>
+              <div style={{ fontSize: 'var(--fs-3)', fontWeight: 600 }}>Сегодня, 08:00</div>
+              <div style={{ fontSize: 'var(--fs-2)', marginTop: 'var(--space-2)' }}>
+                {выбрано.has('meds') ? 'Утренний приём' : выбрано.has('bp') ? 'Записать давление' : 'Записать сахар'}
+              </div>
+              <div className="muted" style={{ marginTop: 'var(--space-1)' }}>Пример текста</div>
             </div>
+            </details>
           </>
         )}
 
-        <div className="row" style={{ marginTop: 'var(--space-5)' }}>
+        {шаг === 1 && <p className="muted" role="status">
+          {пусто ? 'Стандартный набор включает давление и лекарства.'
+            : <>«Дальше» — выбрать оформление. «Начать» — открыть выбранные разделы в оформлении «{appearanceTitle(стиль)}».</>}
+        </p>}
+        <div className={шаг === 2 ? 'row setup-finish' : 'row'} style={{ marginTop: 'var(--space-5)' }}>
           {шаг === 1 ? (
-            <button className="btn btn--primary" onClick={() => onШаг(2)}>
-              Дальше
-            </button>
+            <>
+              <button className="btn btn--primary" disabled={пусто} onClick={() => onШаг(2)}>Дальше</button>
+              <button className="btn" onClick={завершить}>{пусто ? 'Оставить стандартный набор' : 'Начать'}</button>
+            </>
           ) : (
-            <button className="btn btn--primary" onClick={() => завершить(true)}>
-              Готово
-            </button>
+            <>
+              <button className="btn btn--primary" onClick={завершить}>
+                {isConceptStyle(стиль) ? 'Готово · ' + appearanceTitle(стиль) : 'Готово'}
+              </button>
+              <button className="btn" onClick={() => onШаг(1)}>Назад</button>
+            </>
           )}
-          <button className="btn" onClick={() => завершить(false)}>
-            Пропустить
-          </button>
         </div>
 
         {шаг === 1 && platform().kind === 'web' && (

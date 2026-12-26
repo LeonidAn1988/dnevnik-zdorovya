@@ -1,7 +1,7 @@
 // npm run dev на localhost:5199. Только новый контекст Chromium и его временная IndexedDB.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
-import { seed, settleAny } from '../tools/visual.mjs'
+import { seed, settleAny, goConceptRoute } from '../tools/visual.mjs'
 
 const evidence = process.argv.includes('--evidence')
 async function capture(page, width, name) {
@@ -106,6 +106,34 @@ async function setup(page, profile) {
     { ...profile, now }
   )
   await reload(page)
+}
+
+async function setTimerExample(page, id, dueAt, ts, mmol) {
+  await page.evaluate(async ({ id, dueAt, ts, mmol }) => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('omron-bp')
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
+    try {
+      const tx = db.transaction(['meta', 'readings'], 'readwrite')
+      const meta = tx.objectStore('meta')
+      const settings = meta.get('settings')
+      settings.onsuccess = () => meta.put({
+        ...settings.result,
+        sections: { overview: true, bp: false, intake: false, glucose: true, cabinet: false },
+        glucoseTimers: [{ id, person: 'p1', startedAt: dueAt - 7200000, dueAt }],
+      }, 'settings')
+      tx.objectStore('readings').put({
+        id: 'local-sugar', kind: 'glucose', source: 'manual', user: 1,
+        person: 'p1', context: 'after-meal', ts, mmol,
+      })
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve
+        tx.onabort = () => reject(tx.error)
+      })
+    } finally { db.close() }
+  }, { id, dueAt, ts, mmol })
 }
 
 async function reload(page) {
@@ -299,47 +327,19 @@ try {
       await geometry(page)
       if (width === 390) {
         // Only a deliberate link may satisfy a timer from a different minute.
-        await page.evaluate(async (now) => {
-          const db = await new Promise((resolve) => {
-            const req = indexedDB.open('omron-bp')
-            req.onsuccess = () => resolve(req.result)
-          })
-          const tx = db.transaction(['meta', 'readings'], 'readwrite')
-          const settings = tx.objectStore('meta').get('settings')
-          settings.onsuccess = () =>
-            tx.objectStore('meta').put(
-              {
-                ...settings.result,
-                sections: { overview: true, bp: false, intake: false, glucose: true, cabinet: false },
-                glucoseTimers: [{ person: 'p1', startedAt: now - 7500000, dueAt: now - 300000, id: '20100011' }],
-              },
-              'settings'
-            )
-          tx.objectStore('readings').put({
-            id: 'local-sugar',
-            kind: 'glucose',
-            source: 'manual',
-            user: 1,
-            person: 'p1',
-            context: 'after-meal',
-            ts: now - 60000,
-            mmol: 6.3,
-          })
-          await new Promise((resolve) => (tx.oncomplete = resolve))
-          db.close()
-        }, now)
+        await setTimerExample(page, '20100011', now - 300000, now - 60000, 6.3)
         await reload(page)
         if (origin === 'http://localhost:5199') {
           // Simulate one failed commit in the actual dev client, then retry.
           await page.evaluate(async () => {
             const { webPlatform: { storage } } = await import('/src/platform/web/index.ts')
             const original = storage.saveSettings.bind(storage)
-            storage.saveSettings = async settings => {
+            storage.saveSettings = async (settings, ...args) => {
               if (settings.glucoseTimers?.some(t => t.linkedReadingId)) {
                 storage.saveSettings = original
                 throw new Error('Synthetic commit failure')
               }
-              return original(settings)
+              return original(settings, ...args)
             }
           })
           await activate(page.locator('[data-link]'))
@@ -349,11 +349,52 @@ try {
         }
         await activate(page.locator('[data-link]'))
         await page.locator('[data-unlink]').waitFor()
+        const timer = page.getByRole('group', { name: 'Таймер на 10:25' })
+        const completed = timer.getByText('Замер записан в 10:29 · 6,3 ммоль/л')
+        await goConceptRoute(page, 'glucose')
+        await completed.waitFor()
+        assert.doesNotMatch(await timer.innerText(), /пора измерить сахар|Скрыть завершённый/)
         await reload(page)
         await activate(page.locator('[data-unlink]'))
         await page.locator('[data-link]').waitFor()
         await reload(page)
         await page.locator('[data-link]').waitFor()
+        await goConceptRoute(page, 'glucose')
+        await activate(timer.getByRole('button', { name: 'Связать с таймером на 10:25' }))
+        await completed.waitFor()
+        await activate(timer.getByRole('button', { name: 'Открыть замер' }))
+        const editor = page.locator('dialog[open] [data-correction=glucose]')
+        await activate(editor.locator('[data-meal=fasting]'))
+        await activate(editor.locator('button[type=submit]'))
+        await timer.getByText(/пора измерить сахар/).waitFor()
+        assert.equal(await completed.count(), 0)
+        // Результат в ту же минуту, но до секунды сигнала. Нельзя списывать
+        // задачу заранее или ждать очередного минутного тика приложения.
+        await page.clock.setSystemTime(new Date(now + 8000))
+        await setTimerExample(page, '20100012', now + 45000, now + 6000, 6.4)
+        await reload(page)
+        const focus = page.locator('.oh-focus .oh-selection b[data-done]')
+        assert.equal(await focus.getAttribute('data-done'), 'false')
+        await page.clock.fastForward(37050)
+        await page.locator('.oh-focus').getByText(/6,4\sммоль/).waitFor()
+        assert.equal(await focus.getAttribute('data-done'), 'true')
+        assert.ok(await page.evaluate(() => Date.now()) < now + 60000)
+        await goConceptRoute(page, 'glucose')
+        const exactTimer = page.getByRole('group', { name: 'Таймер на 10:30' })
+        await exactTimer.getByText('Замер записан в 10:30 · 6,4 ммоль/л').waitFor()
+        assert.doesNotMatch(await exactTimer.innerText(), /пора измерить сахар|Скрыть завершённый|Убрать связь/)
+        // Недавний таймер прошлого дня не подталкивает к повторному замеру.
+        // При этом сегодняшняя запись не закрывает вчерашний план.
+        const midnight = Date.parse('2026-08-16T00:00:00+03:00')
+        await page.clock.setSystemTime(new Date(midnight + 65000))
+        await setTimerExample(page, '20100013', midnight - 60000, midnight + 60000, 6.1)
+        await reload(page)
+        await goConceptRoute(page, 'glucose')
+        const yesterday = page.getByRole('group', { name: 'Вчера, 23:59' })
+        await yesterday.getByText('Вчерашний таймер завершён.').waitFor()
+        assert.doesNotMatch(await yesterday.innerText(), /пора измерить|Связать с таймером|Замер записан/)
+        console.log('✓ После полуночи вчерашний таймер не требует повторного замера')
+        console.log('✓ Один статус на «Сегодня» и «Сахар» при совпадении минуты, привязке и смене контекста')
         console.log('✓ Связь с замером после еды и её отмена сохранены после перезапуска')
       }
       assert.deepEqual(errors, [])

@@ -32,6 +32,25 @@
   .appearance-orbit { margin-block: auto; }
 }
 .appearance-legacy { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--border); }
+.setup-finish {
+  position: sticky;
+  bottom: 0;
+  padding-block: var(--space-3) max(var(--space-3), env(safe-area-inset-bottom));
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.setup-finish .btn--primary { flex: 1 1 auto; }
+.appearance-chooser[data-setup] .appearance-choice { scroll-margin-block: 84px 124px; }
+@container (max-width: 32rem) {
+  .appearance-chooser[data-setup] .appearance-preview__line,
+  .appearance-chooser[data-setup] .appearance-preview__title { display: none; }
+  .appearance-chooser[data-setup] .appearance-preview__action { padding: 5px 2px; }
+  .appearance-chooser[data-setup] .appearance-orbit { width: 66px; }
+  .appearance-chooser[data-setup] .appearance-choice { gap: 5px 12px; padding: 9px; }
+}
+@media (max-height: 480px) {
+  .setup-finish { position: static; }
+}
 .cabinet-extra-filters--legacy > summary { display: none; }
 /* Result rows are full-height records, never shrinking flex tracks. */
 .course-medicine-results > .sheet__row { flex: 0 0 auto; align-items: flex-start; }

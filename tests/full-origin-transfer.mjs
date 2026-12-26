@@ -93,7 +93,15 @@ async function openFreshHelper(host) {
  assert.equal(await link.getAttribute('href'),'./origin-migration.html');assert.equal(await link.getAttribute('target'),null);
  const before=await snapshot(page);assert.equal(before.stores.find(s=>s.name==='meta').keys.length,2,'app init should create just install and settings');
  assert.equal(before.stores.find(s=>s.name==='meta').values[1].onboarded,false);
- assert.equal(before.local.interfaceStyle,'rhythm');
+ assert.equal(before.stores.find(s=>s.name==='meta').values[1].interfaceStyle,'rhythm');
+ assert.equal(await page.locator('html').getAttribute('data-interface'),'rhythm');
+ assert.equal(before.local.interfaceStyle,null,'first-launch preview must not write a preference');
+ await page.getByRole('button',{name:'Дальше',exact:true}).click();
+ await page.locator('.appearance-choice:has([data-style="orbit"])').click();
+ await page.locator('html[data-interface=orbit]').waitFor();
+ await page.getByRole('button',{name:'Назад',exact:true}).click();
+ await link.waitFor();
+ assert.deepEqual(await snapshot(page),before,'unconfirmed appearance must not prevent migration');
  assert.ok(before.stores.filter(s=>s.name!=='meta').every(s=>!s.keys.length));
  await link.click();await page.waitForURL(host.url+helper);return page;
 }
@@ -117,7 +125,7 @@ await medical.evaluate(async()=>{
 const medicalBefore=await snapshot(medical);
 assert.match(await importFile(medical),/другая база/);assert.deepEqual(await snapshot(medical),medicalBefore,'independent medical data retained');
 const settingsPage=await context.newPage();await settingsPage.goto(hosts[7].url,{waitUntil:'load'});
-await settingsPage.getByRole('button',{name:'Пропустить',exact:true}).click();await settingsPage.locator('nav.tabs').waitFor();
+await settingsPage.getByRole('button',{name:'Начать',exact:true}).click();await settingsPage.locator('nav.tabs').waitFor();
 await go(settingsPage,{tool:'Настройки',open:'Копии и восстановление'});
 const backupLink=settingsPage.getByRole('link',{name:'Полный перенос дневника на другой адрес',exact:true});
 await backupLink.waitFor();assert.equal(await backupLink.getAttribute('href'),'./origin-migration.html');assert.equal(await backupLink.getAttribute('target'),null);

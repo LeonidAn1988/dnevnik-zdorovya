@@ -44,7 +44,11 @@ installPlatform({ ...webPlatform, bluetooth: {
 createRoot(document.getElementById('root')).render(
   <Sync pairingKey="" people={[person]} person={person} showGlucose
     onPairingKey={() => {}} onGoManual={() => {}} onImport={async () => 0}
-    onImportGlucose={async (rows) => { window.glucoseImported = rows; return rows.length }} />
+    onImportGlucose={async (rows, stats) => {
+      if (window.glucoseImported) { stats.ambiguousDeletions = 1; return 0 }
+      window.glucoseImported = rows
+      return rows.length
+    }} />
 )
 `
 
@@ -55,7 +59,8 @@ const { outputFiles } = await build({
 const browser = await chromium.launch()
 try {
   const page = await browser.newPage({ hasTouch: true })
-  await page.setContent('<div id="root"></div>')
+  await page.route('https://meter.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('https://meter.test/')
   await page.addScriptTag({ content: outputFiles[0].text })
   await page.getByText('Тестовый тонометр', { exact: true }).waitFor()
   await page.getByRole('button', { name: 'Попробовать подключить глюкометр', exact: true }).click()
@@ -66,6 +71,10 @@ try {
   assert.equal(reading.person, 'person-1')
   assert.equal(reading.user, 2)
   assert.equal(reading.mmol, 5.5)
+  assert.equal(reading.context, 'unknown')
+  await page.getByRole('button', { name: 'Попробовать подключить глюкометр', exact: true }).click()
+  await page.getByText(/Пропущено из-за совпадения времени с давним удалением: 1/).waitFor()
+  assert.equal(await page.getByText(/Совпадений с сохранёнными/).count(), 0)
   console.log('ok — замер привязан к выбранному глюкометру при подключённом тонометре')
 } finally {
   await browser.close()

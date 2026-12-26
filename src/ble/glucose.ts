@@ -63,6 +63,18 @@ export interface GlucoseRecord {
 }
 
 /**
+ * Номер записи повторяется после сброса прибора. Добавляем исходную дату
+ * из пакета (байты 3–9), не зависящую от часового пояса телефона. В ключе
+ * удаления остаётся отпечаток прибора. Имя человека и адрес Bluetooth не нужны.
+ */
+export async function glucoseMeterIds(device: string) {
+  if (!device?.trim()) throw new OmronProtocolError('Глюкометр не распознан. Повторите подключение.')
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(device))
+  const prefix = 'gm:' + hex(new Uint8Array(digest))
+  return (record: GlucoseRecord) => `${prefix}:${record.sequence}:${record.raw.slice(6, 20)}`
+}
+
+/**
  * Молярная масса глюкозы 180,156 г/моль, отсюда делитель 18,0156 при переводе
  * мг/дл в ммоль/л. Цифры после запятой здесь не педантизм: на 100 мг/дл выбор
  * между 18,0156 и 18,02 меняет результат с 5,6 на 5,5 — ровно на границе
@@ -118,16 +130,12 @@ export function parseGlucoseMeasurement(bytes: Uint8Array): GlucoseRecord | null
 
 // ── контекст измерения (0x2A34) ────────────────────────────────────────────
 
-/**
- * Поле Meal из спецификации. Наши обозначения совпадают почти один в один —
- * кроме Casual: прибор говорит «произвольный замер», а у нас такого нет, и
- * ближайшее по смыслу — «до еды», потому что норма там строже.
- */
+/** Произвольный замер не указывает, когда человек ел. */
 const MEAL_TO_CONTEXT: Record<number, GlucoseContext> = {
   1: 'before-meal',
   2: 'after-meal',
   3: 'fasting',
-  4: 'before-meal',
+  4: 'unknown',
   5: 'bedtime',
 }
 
@@ -204,6 +212,11 @@ export async function readAllGlucoseRecords(
     log('debug', `измерение < ${hex(bytes)}`)
     const record = parseGlucoseMeasurement(bytes)
     if (record) {
+      const previous = records.get(record.sequence)
+      if (previous && previous.raw !== record.raw) {
+        failure = 'Под одним номером получены разные измерения. Проверьте память глюкометра.'
+        return
+      }
       records.set(record.sequence, record)
       onProgress?.(records.size)
     }
@@ -222,7 +235,7 @@ export async function readAllGlucoseRecords(
     const { done, error } = parseRacpResponse(bytes)
     if (done) {
       finished = true
-      failure = error
+      failure ??= error
     }
   })
 

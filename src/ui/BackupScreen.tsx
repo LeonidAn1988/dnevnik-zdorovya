@@ -13,13 +13,12 @@
 
 import { useRef, useState } from 'react'
 import type { Measurement, Settings as SettingsData } from '../types'
-import { download, parseImportFile, toCsv, toJson, type ImportResult } from '../logic/io'
+import { parseImportFile, type ImportResult } from '../logic/io'
 import { decryptBackup, isEncrypted } from '../logic/crypto'
 import { Banner, BackBar, Field } from './bits'
 import { DataSafety } from './Backup'
 import type { BackupStatus } from './useBackup'
-
-const today = () => new Date().toISOString().slice(0, 10)
+import { MeasurementExport } from './ExportFiles'
 
 export function BackupScreen({
   settings,
@@ -206,28 +205,8 @@ export function BackupScreen({
       {/* Выгрузки для чужих программ свёрнуты: их берут раз в жизнь, а место
           они занимают наравне с тем, что нужно каждый день. */}
       <div className="card">
-        <details>
-          <summary>Для таблиц и других программ</summary>
-          <div className="row row--stack" style={{ marginTop: 'var(--space-4)' }}>
-            <button
-              className="btn"
-              onClick={() => download(`dnevnik-${today()}.csv`, toCsv(measurements), 'text/csv')}
-              disabled={!measurements.length}
-            >
-              Таблица для Excel
-            </button>
-            <button
-              className="btn"
-              onClick={() => download(`dnevnik-${today()}.json`, toJson(measurements), 'application/json')}
-              disabled={!measurements.length}
-            >
-              Файл с измерениями
-            </button>
-          </div>
-          <div className="muted" style={{ marginTop: 'var(--space-3)' }}>
-            Здесь только разовые измерения давления и сахара. Архив датчика выгружается в разделе «Сахар».
-          </div>
-        </details>
+        <MeasurementExport key={JSON.stringify([settings.activePerson, settings.people.map(p => p.id)])}
+          people={settings.people} active={settings.activePerson} items={measurements} />
       </div>
 
       <div className="card">

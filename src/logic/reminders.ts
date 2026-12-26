@@ -39,6 +39,7 @@ import type { Dosing } from './regimen'
 import { DEFAULT_LAB_TIME, WINDOW_DAYS, formatDay, occurrencesOf, resultFor } from './labs'
 import type { LabTest, Person, Regimen, SoundScreen } from '../types'
 import { doseAmount } from './units'
+import { MAX_PEOPLE } from './people'
 
 const МИНУТА = 60_000
 
@@ -572,7 +573,7 @@ export function buildLabReminders(
   subjects: LabSubject[],
   regimens: Regimen[],
   now: number,
-  options: { horizonDays?: number } = {},
+  options: { horizonDays?: number; testById?: Map<number, string> } = {},
 ): Reminder[] {
   const horizon = options.horizonDays ?? LAB_HORIZON_DAYS
   const до = addDays(new Date(startOfDay(now)), horizon).getTime()
@@ -600,8 +601,10 @@ export function buildLabReminders(
 
       for (const момент of моменты) {
         if (момент.at <= now) continue
+        const id = labId(дата, subject.testIndex, момент.step, subject.index)
+        options.testById?.set(id, test.id)
         набор.push({
-          id: labId(дата, subject.testIndex, момент.step, subject.index),
+          id,
           kind: 'lab',
           person: subject.person ?? undefined,
           // Отмечать в уведомлении нечего: результат приходит из лаборатории, а
@@ -622,6 +625,50 @@ export function buildLabReminders(
 
   набор.sort((a, b) => a.at - b.at)
   return набор.length > MAX_LAB_REMINDERS ? набор.slice(0, MAX_LAB_REMINDERS) : набор
+}
+
+/** Три бита на анализ. Свободные номера получают ближайшие реальные
+ * напоминания. Записи без срока, уже сданные и за горизонтом не занимают мест. */
+export function pendingLabTests(labs: LabTest[], regimens: Regimen[], now: number): LabTest[] {
+  return labs.flatMap(test => {
+    if (!test.schedule) return []
+    const [next] = buildLabReminders([{ test, index: 0, testIndex: 0 }], regimens, now)
+    return next ? [{ test, at: next.at }] : []
+  }).sort((a, b) => a.at - b.at || a.test.id.localeCompare(b.test.id)).map(row => row.test)
+}
+
+/** Назначаем номера до общего ограничения сигналов. Список людей всегда
+ * полный, чтобы при отключении одного не менялись номера остальных. */
+export function labSubjects(
+  labs: LabTest[], regimens: Regimen[], now: number, people: Person[], selected?: readonly string[],
+) {
+  const owners = people.slice(0, MAX_PEOPLE).map(p => p.id)
+  const eligible = labs.filter(t => owners.includes(t.owner) && (!selected || selected.includes(t.owner)))
+  const pending = pendingLabTests(eligible, regimens, now)
+  const counts = new Map<string, number>()
+  const subjects: LabSubject[] = []
+  for (const test of pending) {
+    const testIndex = counts.get(test.owner) ?? 0
+    if (testIndex >= MAX_LABS_PER_PERSON) continue
+    subjects.push({ test, person: test.owner, index: owners.indexOf(test.owner), testIndex })
+    counts.set(test.owner, testIndex + 1)
+  }
+  return { pending, subjects }
+}
+
+/** Проверяем наличие хотя бы одного сигнала после общего ограничения.
+ * Имя анализа может повторяться, сравниваем по идентификаторам. */
+export function labReminderQueue(
+  labs: LabTest[], regimens: Regimen[], now: number, people: Person[], selected?: readonly string[],
+) {
+  const { pending, subjects } = labSubjects(labs, regimens, now, people, selected)
+  const testById = new Map<number, string>()
+  const alarms = buildLabReminders(subjects, regimens, now, { testById })
+  const scheduled = new Set(alarms.map(alarm => testById.get(alarm.id)))
+  return {
+    owners: [...new Set(pending.filter(t => scheduled.has(t.id)).map(t => t.owner))],
+    waitlisted: pending.filter(t => !scheduled.has(t.id)),
+  }
 }
 
 export interface PlanInput {

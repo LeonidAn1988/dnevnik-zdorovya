@@ -1,3 +1,4 @@
+import { distinctName } from '../logic/people'
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { onEditorFocus } from './editorFocus'
 import { useDraftState } from './useDraftState'
@@ -22,8 +23,7 @@ import {
   soonDaysOf,
   type Stock,
 } from '../logic/medicines'
-import { buildCalendar, countCalendarEvents } from '../logic/calendar'
-import { download } from '../logic/io'
+import { CalendarExport } from './ExportFiles'
 
 import { describeRhythm } from '../logic/rhythm'
 import { describeEnd, describeSchedule, formatDay, regimenFinished, repeatRegimen, type Dosing } from '../logic/regimen'
@@ -33,7 +33,7 @@ import { attentionOn, type Attention } from '../logic/attention'
 import { FilterButton } from './Picker'
 import { CabinetPersonFilter } from './People'
 import { sameSubstance, sameSubstanceText, type SameSubstance } from '../logic/duplicates'
-import { byPurpose, matchNote, purposesOf, searchStock, stockForPerson, type CabinetHit } from '../logic/cabinet'
+import { cabinetCourses, byPurpose, matchNote, purposesOf, searchStock, stockForPerson, type CabinetHit } from '../logic/cabinet'
 import { alertText, ALERT_TONE, KindTag, MedicineNudge, Restock, Supply } from './Medicines'
 import { MedicineCard } from './MedicineCard'
 import { BackBar } from './bits'
@@ -257,7 +257,7 @@ export function Cabinet({
     ? selectedStock.filter(item => !item.box.hidden)
     : selectedStock, [selectedStock, вид, includeHidden])
   const покупки = useMemo(() => stockForPerson(stock, personFilter, now, true), [stock, personFilter, now])
-  const имяЧеловека = (id: string) => people.find((p) => p.id === id)?.name?.trim() || 'Без имени'
+  const имяЧеловека = (id: string) => distinctName(people, people.find(p => p.id === id))
 
   // На широком экране общий блок аптечки закрепляется под липкой шапкой.
   // На телефоне шапка уезжает, поэтому блок занимает верхнюю кромку экрана.
@@ -286,17 +286,14 @@ export function Cabinet({
    * ровно ради этого случая коробку от курса и отделили. Никого — коробка
    * просто лежит, и это не ошибка.
    */
+  const подписи = (courses: Dosing[]) => семья
+    ? [...new Set(courses.map(c => c.person))].map(имяЧеловека).join(', ') || null
+    : null
   const ктоПринимает = (item: Stock) => {
-    if (!семья) return null
-    const имена = [...new Set(item.intakes.map((п) => имяЧеловека(п.person)))]
-    return имена.length > 0 ? имена.join(', ') : null
+    const { visible, active } = cabinetCourses(item, personFilter, now)
+    return подписи(active.length ? active : visible)
   }
-  const ктоПокупает = (item: Stock) => {
-    if (!семья) return null
-    const имена = [...new Set(item.intakes.filter((course) => !regimenFinished(course, now, stageOn(course, now)))
-      .map((course) => имяЧеловека(course.person)))]
-    return имена.length > 0 ? имена.join(', ') : null
-  }
+  const ктоПокупает = (item: Stock) => подписи(cabinetCourses(item, null, now).active)
   /** Куда вернуть список после экрана препарата: терять место при возврате нельзя. */
   const scrollRef = useRef(0)
   const былоГлубже = useRef(false)
@@ -374,7 +371,6 @@ export function Cabinet({
 
   const всеПриёмы = useMemo(() => selectedStock.flatMap((item) => item.intakes)
     .filter((course) => personFilter === null || course.person === personFilter), [selectedStock, personFilter])
-  const events = useMemo(() => countCalendarEvents(всеПриёмы, now), [всеПриёмы, now])
   // Сводим по действующему веществу то, что лежит дома: совпадение у разных
   // людей — не ошибка, у каждого своё назначение, но знать о нём стоит.
   const совпадения = useMemo(() => sameSubstance(видимые.map((item) => item.box)), [видимые])
@@ -468,6 +464,7 @@ export function Cabinet({
     return (
       <MedicineCard
         stock={opened}
+        personFilter={personFilter}
         linked={regimens.filter(row => row.medicineId === opened.box.id)}
         owner={ктоПринимает(opened)}
         people={people}
@@ -647,6 +644,7 @@ export function Cabinet({
                 key={item.box.id}
                 item={item}
                 concept={compactControls}
+                personFilter={personFilter}
                 now={now}
                 owner={[item.box.hidden && 'Скрыто из запасов', ктоПринимает(item)].filter(Boolean).join(' · ') || null}
                 same={совпадения.get(item.box.id)}
@@ -675,14 +673,8 @@ export function Cabinet({
               {семья ? `Памятка: ${имяЧеловека(activePerson)}` : 'Памятка на холодильник'}
             </button>
           )}
-          {events > 0 && (
-            <button
-              className="btn"
-              onClick={() => void download('приём-лекарств.ics', buildCalendar(всеПриёмы, Date.now()), 'text/calendar')}
-            >
-              Напоминания в календарь
-            </button>
-          )}
+          <CalendarExport key={JSON.stringify([personFilter, activePerson, people.map(p => p.id)])}
+            items={всеПриёмы} people={people} filter={personFilter} now={now} />
         </div>
           </>
         )}
@@ -766,7 +758,8 @@ function CourseRow({
 }) {
   const start = trackedSince(приём, now)
   const showDay = Math.max(start, now)
-  const расписание = describeSchedule(timesOf(приём, showDay), describeRhythm(приём.rhythm), perDayOf(приём, showDay))
+  const расписание = stageOn(приём, showDay)?.perTime === 0 && !regimenFinished(приём, now, stageOn(приём, now))
+    ? 'Перерыв' : describeSchedule(timesOf(приём, showDay), describeRhythm(приём.rhythm), perDayOf(приём, showDay))
   const конец = regimenFinished(приём, now, stageOn(приём, now))
     ? (приём.stoppedAt !== undefined ? describeEnd(приём, now) : 'Курс завершён')
     : describeEnd(приём, now)
@@ -808,8 +801,10 @@ export function CabinetRow({
   why,
   onOpen,
   concept = false,
+  personFilter = null,
 }: {
   concept?: boolean
+  personFilter?: string | null
   item: Stock
   now: number
   /** Кто её принимает. Пусто — человек в дневнике один или не принимает никто. */
@@ -834,15 +829,15 @@ export function CabinetRow({
     ? `Доступно сегодня ${formatCount(available)} ${packUnit(medicine)}`
     : ''
   const estimated = isEstimated(medicine, item.intakes, now)
-  // Ритм и автосписание — свойства курса, а не коробки. Двух разных ритмов на
-  // одной коробке в строке списка не показать, поэтому берём первый: случай
-  // «двое принимают по-разному» разбирается на экране препарата.
-  const первый = item.intakes[0]
+  const { visible, active, shared, single } = cabinetCourses(item, personFilter, now)
+  const ended = visible.length > 0 && active.length === 0
+  const rhythm = active.length > 1 ? 'Несколько схем'
+    : single && stageOn(single, now)?.perTime === 0 ? 'Перерыв'
+    : describeRhythm(single?.rhythm) || ''
+  const allActive = item.intakes.filter(c => !regimenFinished(c, now, stageOn(c, now)))
 
   if (concept) {
-    const active = item.intakes.filter(course => !regimenFinished(course, now, stageOn(course, now)))
-    const ended = item.intakes.length > 0 && active.length === 0
-    const need = active.length ? needUntilEnd(item.intakes, now) : null
+    const need = allActive.length ? needUntilEnd(item.intakes, now) : null
     const quantity = left === null ? 'Не указано' : `${estimated ? '≈ ' : ''}${formatCount(left)} ${packUnit(medicine)}`
     return <li className="pill stock-row" data-ended={ended || undefined}>
       <button className="pill__open stock-row__open" onClick={onOpen}>
@@ -851,12 +846,12 @@ export function CabinetRow({
           <span className="pill__head"><span className="pill__title"><span className="pill__name">{medicine.name}</span><KindTag kind={medicine.kind} />{medicine.dose && <span className="pill__dose">{medicine.dose}</span>}</span><ChevronIcon /></span>
           <span className="stock-row__facts">
             {ended && <span className="stock-row__fact"><span>Курс завершён</span></span>}
-            <span className="stock-row__fact"><span>{ended ? 'В запасе' : 'Осталось'}</span><strong>{quantity}</strong></span>
-            {need !== null && <span className="stock-row__fact"><span>{active.length > 1 ? 'На все курсы нужно' : 'На курс нужно'}</span><strong>{formatCount(need)} {packUnit(medicine)}</strong></span>}
+            <span className="stock-row__fact"><span>{shared ? 'Общий остаток' : ended ? 'В запасе' : 'Осталось'}</span><strong>{quantity}</strong></span>
+            {need !== null && <span className="stock-row__fact"><span>{allActive.length > 1 || shared ? 'На все курсы нужно' : 'На курс нужно'}</span><strong>{formatCount(need)} {packUnit(medicine)}</strong></span>}
           </span>
           {usable && <span className="stock-row__owner">{usable}</span>}
           {owner && <span className="stock-row__owner">{owner}</span>}
-          {describeRhythm(первый?.rhythm) && <span className="stock-row__owner">{describeRhythm(первый?.rhythm)}</span>}
+          {rhythm && <span className="stock-row__owner">{rhythm}</span>}
           {enough && active.length > 0 && <span className="stock-row__status"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor"/><path d="m7 12 3 3 7-7" fill="none" stroke="var(--surface)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>Хватит до конца курса</span>}
           {alert && <span className={`pill__alert pill__alert--${ALERT_TONE[alert.kind]}`}>{alertText(alert, medicine)}</span>}
           {same && <span className="pill__same">{sameSubstanceText(same)}</span>}
@@ -884,12 +879,12 @@ export function CabinetRow({
           {[
             owner ?? '',
             shortForm(medicine.form),
-            left === null ? '' : `${estimated ? '≈ ' : ''}${left} ${packUnit(medicine)}`,
+            left === null ? '' : `${shared ? 'Общий остаток ' : ''}${estimated ? '≈ ' : ''}${formatCount(left)} ${packUnit(medicine)}`,
             usable,
             // Ритм — в строке списка, а не только в карточке: по этому списку
             // собираются в аптеку, и «через день» меняет, сколько покупать.
-            describeRhythm(первый?.rhythm) ?? '',
-            estimated ? (первый?.autoDeduct ? 'отмечать не нужно' : 'по расчёту') : '',
+            ended ? 'Курс завершён' : rhythm,
+            estimated ? (single?.autoDeduct ? 'отмечать не нужно' : 'по расчёту') : '',
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -907,7 +902,7 @@ export function CabinetRow({
         {why && <span className="pill__why">{why}</span>}
 
         {showSupply && <Supply warningDays={soonDaysOf(medicine)} days={supply!} until={runsOutAt(medicine, item.intakes, now)} />}
-        {enough && первый && <span className="supply supply--ok">Хватит до конца курса</span>}
+        {enough && active.length > 0 && <span className="supply supply--ok">Хватит до конца курса</span>}
       </button>
     </li>
   )

@@ -244,15 +244,16 @@ export function glucoseTargetsOf(
   )
 }
 
-/**
- * Чей это замер: явная пометка, а без неё — кнопка памяти прибора.
- *
- * Первый в списке с такой кнопкой, а не «каждый»: экран измерений показывает
- * запись без пометки всем, кто сидит на этой кнопке, но владелец у неё может
- * быть только один. Кнопки не уникальны — до 0.25.0 приложение штамповало
- * нового «Я» с той же кнопкой при каждом запуске, и в настоящем дневнике на
- * первой кнопке сидят трое.
- */
+/** Личный дневник и отправка наружу требуют однозначной привязки.
+ * В старых копиях могли быть несколько людей с одной кнопкой Omron. */
+export function confirmedReadingOwner(people: Person[], m: Pick<Measurement, 'person' | 'user'>): string | null {
+  if (m.person) return people.some(p => p.id === m.person) ? m.person : null
+  if (m.user !== 1 && m.user !== 2) return null
+  const owners = people.filter(p => p.deviceUser === m.user)
+  return owners.length === 1 ? owners[0].id : null
+}
+
+/** Прежнее правило для разбора дублей и миграций: первый с этой кнопкой. */
 export function readingOwnerId(people: Person[], m: Pick<Measurement, 'person' | 'user'>): string | null {
   if (m.person) return people.some((p) => p.id === m.person) ? m.person : null
   return people.find((p) => p.deviceUser === m.user)?.id ?? null

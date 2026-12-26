@@ -25,6 +25,7 @@ import { NumberField } from './NumberField'
 import { Banner, Reveal } from './bits'
 
 export function Reminders({
+  labOwners = [],
   medicines,
   supplyWarningDays = 7,
   expiryWarningDays = 7,
@@ -40,6 +41,7 @@ export function Reminders({
 }: {
   supplyWarningDays?: number
   expiryWarningDays?: number
+  labOwners?: string[]
   medicines: Dosing[]
   enabled: boolean
   sound: string
@@ -102,6 +104,7 @@ export function Reminders({
   const [canBypass, setCanBypass] = useState<boolean | null>(null)
   const [health, setHealth] = useState<ReminderHealth | null>(null)
 
+  const hasLabs = labOwners.some(id => selectedPeople.includes(id) && !безРасписания.has(id))
   const времена = reminderTimes(medicines.filter(medicine => !безРасписания.has(medicine.person)))
 
   // Уходя с экрана, снимаем оставшиеся пробные звонки: человек уже не
@@ -339,7 +342,7 @@ export function Reminders({
           чём, даже когда в аптечке пусто. Без этой оговорки человек, задавший
           курс от врача, читал бы «напоминать не о чем» при работающих
           напоминаниях — и решил бы, что ничего не включилось. */}
-      <Reveal open={!noRecipients && !выбраннымНедоступноРасписание && enabled && времена.length === 0 && !(measureOn && измерения.length > 0)}>
+      <Reveal open={!noRecipients && !выбраннымНедоступноРасписание && enabled && !hasLabs && времена.length === 0 && !(measureOn && измерения.length > 0)}>
         <div style={{ paddingTop: 'var(--space-4)' }}>
           <Banner tone="info">
             <b>Напоминать пока не о чем</b>

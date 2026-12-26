@@ -33,6 +33,15 @@ export function stockForPerson(items: Stock[], person: string | null, now: numbe
   ))
 }
 
+/** Ритм относится только к видимому назначению. Все расчёты остатка
+ * используют исходные intakes, включая историю других членов семьи. */
+export function cabinetCourses(item: Stock, person: string | null, now: number) {
+  const visible = item.intakes.filter(c => person === null || c.person === person)
+  const active = visible.filter(c => !regimenFinished(c, now, stageOn(c, now)))
+  const shared = new Set(item.intakes.map(c => c.person)).size > 1
+  return { visible, active, shared, single: active.length === 1 ? active[0] : undefined }
+}
+
 /** Чем совпало — строка результата объясняет, почему коробка нашлась. */
 export type MatchField = 'name' | 'inn' | 'dose' | 'maker' | 'note' | 'purpose'
 

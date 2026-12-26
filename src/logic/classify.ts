@@ -1,4 +1,4 @@
-import type { GlucoseContext } from '../types'
+import { GLUCOSE_CONTEXT_ORDER, type GlucoseContext } from '../types'
 
 /**
  * Классификация уровня артериального давления.
@@ -10,7 +10,7 @@ import type { GlucoseContext } from '../types'
  * Это справочная разметка, а не диагноз.
  */
 
-export type Level = 'low' | 'optimal' | 'normal' | 'high-normal' | 'ht1' | 'ht2' | 'ht3'
+export type Level = 'invalid' | 'low' | 'optimal' | 'normal' | 'high-normal' | 'ht1' | 'ht2' | 'ht3'
 
 export interface Category {
   level: Level
@@ -20,6 +20,7 @@ export interface Category {
 }
 
 const CATEGORIES: Record<Level, Category> = {
+  invalid: { level: 'invalid', label: 'Проверьте значения', color: 'var(--text-secondary)' },
   low: { level: 'low', label: 'Пониженное', color: 'var(--c-low)' },
   optimal: { level: 'optimal', label: 'Оптимальное', color: 'var(--c-optimal)' },
   normal: { level: 'normal', label: 'Нормальное', color: 'var(--c-normal)' },
@@ -39,12 +40,19 @@ export const ALL_CATEGORIES: Category[] = [
   CATEGORIES.ht3,
 ]
 
-/** Категория определяется по тому показателю, который попал в более высокую группу. */
+/** Старые и импортированные записи могут не пройти проверку новой формы. */
+function ordered(sys: number, dia: number) {
+  return Number.isFinite(sys) && Number.isFinite(dia) && sys > dia && dia > 0
+}
+
+/** Категория определяется по более высокой группе. Низкое нижнее давление
+ * не должно маскировать высокое верхнее. */
 export function classify(sys: number, dia: number): Category {
-  if (sys < 90 || dia < 60) return CATEGORIES.low
+  if (!ordered(sys, dia)) return CATEGORIES.invalid
   if (sys >= 180 || dia >= 110) return CATEGORIES.ht3
   if (sys >= 160 || dia >= 100) return CATEGORIES.ht2
   if (sys >= 140 || dia >= 90) return CATEGORIES.ht1
+  if (sys < 90 || dia < 60) return CATEGORIES.low
   if (sys >= 130 || dia >= 85) return CATEGORIES['high-normal']
   if (sys >= 120 || dia >= 80) return CATEGORIES.normal
   return CATEGORIES.optimal
@@ -52,7 +60,7 @@ export function classify(sys: number, dia: number): Category {
 
 /** Домашний порог гипертензии — 135/85 (или индивидуальная цель врача). */
 export function isWithinTarget(sys: number, dia: number, targetSys = 135, targetDia = 85): boolean {
-  return sys < targetSys && dia < targetDia
+  return ordered(sys, dia) && sys < targetSys && dia < targetDia
 }
 
 export type AlertKind = 'crisis' | 'severe' | 'hypotension'
@@ -64,14 +72,18 @@ export interface Alert {
 
 /** Значения, при которых стоит не откладывать обращение к врачу. */
 export function alertFor(sys: number, dia: number): Alert | null {
+  const { level } = classify(sys, dia)
+  if (level === 'invalid') return null
+  const lower = dia < 60 ? ' Нижнее давление понижено.' : ''
   if (sys >= 180 || dia >= 120) {
-    return { kind: 'crisis', text: 'Очень высокое давление. При плохом самочувствии вызывайте скорую помощь.' }
+    return { kind: 'crisis', text: `Очень высокое давление.${lower} При плохом самочувствии вызывайте скорую помощь.` }
   }
   if (sys >= 160 || dia >= 100) {
-    return { kind: 'severe', text: 'Выраженно повышенное давление — обсудите с врачом.' }
+    return { kind: 'severe', text: `Выраженно повышенное давление — обсудите с врачом.${lower}` }
   }
   if (sys < 90 || dia < 60) {
-    return { kind: 'hypotension', text: 'Пониженное давление. При слабости и головокружении обратитесь к врачу.' }
+    const text = level === 'ht1' ? 'Нижнее давление понижено.' : 'Пониженное давление.'
+    return { kind: 'hypotension', text: text + ' При слабости и головокружении обратитесь к врачу.' }
   }
   return null
 }
@@ -85,7 +97,7 @@ export function alertFor(sys: number, dia: number): Alert | null {
  * (натощак или через два часа после еды), а низкий сахар — это жёсткий порог, а не
  * нижний край плавной шкалы. Поэтому отдельная функция, а не расширение classify().
  */
-export type GlucoseLevel = 'low' | 'normal' | 'elevated' | 'high'
+export type GlucoseLevel = 'unknown' | 'low' | 'normal' | 'elevated' | 'high'
 
 export interface GlucoseCategory {
   level: GlucoseLevel
@@ -94,6 +106,7 @@ export interface GlucoseCategory {
 }
 
 const GLUCOSE_CATEGORIES: Record<GlucoseLevel, GlucoseCategory> = {
+  unknown: { level: 'unknown', label: 'Без оценки', color: 'var(--text-secondary)' },
   low: { level: 'low', label: 'Низкий', color: 'var(--c-low)' },
   normal: { level: 'normal', label: 'В норме', color: 'var(--c-optimal)' },
   elevated: { level: 'elevated', label: 'Повышенный', color: 'var(--c-high-normal)' },
@@ -110,13 +123,27 @@ export interface GlucoseTargets {
 }
 
 /** Верхняя граница нормы для конкретного момента замера. */
-export function glucoseCeiling(context: GlucoseContext, targets: GlucoseTargets): number {
+export function glucoseCeiling(context: GlucoseContext, targets: GlucoseTargets): number | null {
+  if (!GLUCOSE_CONTEXT_ORDER.includes(context)) return null
   return context === 'after-meal' ? targets.postMealMax : targets.fastingMax
 }
 
+/** Сигнал не зависит от момента замера. Расширенная личная цель не должна
+ * скрывать сигнал или одновременно давать зелёную метку в списке. */
+function glucoseSignal(mmol: number, targets: GlucoseTargets) {
+  if (mmol < 3.0) return 'very-low'
+  if (mmol >= 16.7) return 'very-high'
+  if (mmol >= 13.9) return 'high'
+  if (mmol < targets.low) return 'low'
+  return null
+}
+
 export function classifyGlucose(mmol: number, context: GlucoseContext, targets: GlucoseTargets): GlucoseCategory {
-  if (mmol < targets.low) return GLUCOSE_CATEGORIES.low
+  const signal = glucoseSignal(mmol, targets)
+  if (signal === 'low' || signal === 'very-low') return GLUCOSE_CATEGORIES.low
+  if (signal) return GLUCOSE_CATEGORIES.high
   const ceiling = glucoseCeiling(context, targets)
+  if (ceiling === null) return GLUCOSE_CATEGORIES.unknown
   if (mmol < ceiling) return GLUCOSE_CATEGORIES.normal
   // «Повышенный» — умеренный выход за цель; дальше идёт уже «высокий».
   if (mmol < ceiling + 3) return GLUCOSE_CATEGORIES.elevated
@@ -128,19 +155,20 @@ export function classifyGlucose(mmol: number, context: GlucoseContext, targets: 
  * Формулировки намеренно осторожны: приложение не ставит диагноз и не назначает лечение.
  */
 export function glucoseAlertFor(mmol: number, targets: GlucoseTargets): Alert | null {
-  if (mmol < 3.0) {
+  const signal = glucoseSignal(mmol, targets)
+  if (signal === 'very-low') {
     return {
       kind: 'crisis',
       text: 'Очень низкий сахар. Примите быстрые углеводы и перемерьте. При спутанности сознания или потере сознания — вызывайте скорую.',
     }
   }
-  if (mmol < targets.low) {
+  if (signal === 'low') {
     return { kind: 'hypotension', text: 'Низкий сахар. Примите быстрые углеводы и перемерьте через 15 минут.' }
   }
-  if (mmol >= 16.7) {
+  if (signal === 'very-high') {
     return { kind: 'crisis', text: 'Очень высокий сахар. Свяжитесь с врачом; при тошноте, рвоте или одышке — со скорой.' }
   }
-  if (mmol >= 13.9) {
+  if (signal === 'high') {
     return { kind: 'severe', text: 'Высокий сахар — обсудите с врачом.' }
   }
   return null

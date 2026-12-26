@@ -115,8 +115,53 @@ export function resultFor(test: LabTest, due: number): LabResult | null {
 
 /** Последний по времени результат — его и показывает карточка. */
 export function lastResult(test: LabTest): LabResult | null {
-  if (test.results.length === 0) return null
-  return [...test.results].sort((a, b) => b.day - a.day)[0]
+  return test.results.reduce<LabResult | null>((latest, row) =>
+    !latest || row.day >= latest.day ? row : latest, null)
+}
+
+/** До изменения единицы или слияния двух разных карточек запоминаем
+ * подписи старых чисел. Явное отсутствие единицы также сохраняется. */
+export function withResultUnits(test: LabTest): LabResult[] {
+  return test.results.map(row => row.unit === undefined && row.values.length
+    ? { ...row, unit: test.unit ?? null } : row)
+}
+
+/** У старого клиента нет unit в строке. Берём известную подпись именно
+ * этой сдачи, даже если на том устройстве карточку редактировали позже. */
+export function labRowsForMerge(a: LabTest, b: LabTest, base?: LabTest) {
+  const changed = a.unit !== b.unit || (base && base.unit !== a.unit)
+  const known = new Map<string, string | null>()
+  for (const test of [a, b, base]) {
+    for (const row of test?.results ?? []) {
+      if (row.unit !== undefined) known.set(row.id, row.unit)
+      else if (changed && test === base && !known.has(row.id)) known.set(row.id, base?.unit ?? null)
+    }
+  }
+  return (test: LabTest) => test.results.map(row => {
+    if (row.unit !== undefined || !row.values.length) return row
+    const unit = known.has(row.id) ? known.get(row.id) : changed ? test.unit ?? null : undefined
+    return unit === undefined ? row : { ...row, unit }
+  })
+}
+
+export function formatLabValues(test: LabTest, row: LabResult): string {
+  if (!row.values.length) return ''
+  const unit = row.unit === undefined ? test.unit : row.unit
+  return row.values.map(formatValue).join('; ') + (unit ? ' ' + unit : '')
+}
+
+/** null — поле пусто, undefined — исправление требует решения пользователя.
+ * Числа с пометками, степенями или пределами можно дословно перенести в текст. */
+export function parseLabNumber(value: string): number | null | undefined {
+  const raw = value.trim().replace(',', '.')
+  if (!raw) return null
+  if (!/^[+-]?(?:\d+|\d*\.\d+)$/.test(raw)) return undefined
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return undefined
+  // Не округляем длинные значения и не превращаем малые в ноль.
+  const decimal = raw.replace(/^[+-]/, '').replace(/^0+(?=\d)/, '').replace(/^\./, '0.')
+  const canonical = decimal.includes('.') ? decimal.replace(/0+$/, '').replace(/\.$/, '') : decimal
+  return String(Math.abs(n)) === canonical ? n : undefined
 }
 
 /**

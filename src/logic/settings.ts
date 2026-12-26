@@ -180,16 +180,44 @@ export function setTargets(
   }
 }
 
+export const glucoseTargetFields = {
+  fastingMax: { label: 'Норма натощак, ммоль/л', min: 3, max: 20, start: 7 },
+  postMealMax: { label: 'Через 2 часа после еды', min: 3, max: 25, start: 10 },
+  low: { label: 'Порог низкого сахара', min: 2, max: 6, start: 3.9 },
+}
+
+type SugarTargets = Record<keyof typeof glucoseTargetFields, number>
+
+export function glucoseTargetErrors(values: SugarTargets) {
+  const errors: Partial<Record<keyof SugarTargets, string>> = {}
+  for (const key of Object.keys(glucoseTargetFields) as (keyof SugarTargets)[]) {
+    const { min, max } = glucoseTargetFields[key]
+    const n = values[key]
+    if (!(n >= min && n <= max && Number.isInteger(n * 10))) errors[key] = `Введите число от ${min} до ${max} с точностью до десятых`
+  }
+  if (!Object.keys(errors).length && (values.low >= values.fastingMax || values.low >= values.postMealMax)) {
+    errors.low = 'Нижний порог должен быть меньше обеих верхних границ.'
+  }
+  return errors
+}
+
 /** Поменять пороги сахара. Пишется так же дважды, см. `setTargets`. */
 export function setGlucoseTargets(
   settings: Pick<Settings, 'people' | 'glucoseFastingMax' | 'glucosePostMealMax' | 'glucoseLow'>,
   personId: string | null,
-  next: { fastingMax: number; postMealMax: number; low: number },
+  next: SugarTargets,
 ): Partial<Settings> {
+  if (Object.keys(glucoseTargetErrors(next)).length) return {}
   const общие = {
     glucoseFastingMax: next.fastingMax,
     glucosePostMealMax: next.postMealMax,
     glucoseLow: next.low,
+  }
+  // В старой копии также у единственного человека бывают личные границы.
+  // Обновление только общих полей оставило бы их приоритет над новой правкой.
+  const owner = settings.people.length === 1 ? settings.people[0] : null
+  if (owner?.glucose && (!personId || owner.id === personId)) {
+    return { ...общие, people: [{ ...owner, glucose: next }] }
   }
   if (settings.people.length <= 1 || !personId) return общие
   // Как и с давлением: чужие пороги закрепляем прежними, иначе общее значение

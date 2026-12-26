@@ -23,6 +23,8 @@ export { INTERFACE_STYLES, normalizeInterfaceStyle, isConceptStyle } from '../sr
 export {
   parseSFloat,
   parseGlucoseMeasurement,
+  glucoseMeterIds,
+  readAllGlucoseRecords,
   parseGlucoseContext,
   parseRacpResponse,
 } from '../src/ble/glucose'
@@ -74,6 +76,7 @@ export {
   regimensOfPerson,
   intakesOfPerson,
   readingOwnerId,
+  confirmedReadingOwner,
   deviceUserOf,
   freeDeviceUsers,
   newPersonId,
@@ -120,6 +123,8 @@ export {
   MEASURE_ID_BASE,
   MEASURE_ID_MAX,
   buildLabReminders,
+  pendingLabTests,
+  labReminderQueue,
   labId,
   LAB_ID_BASE,
   LAB_ID_MAX,
@@ -322,7 +327,7 @@ export const FULL_REGIMEN: Required<Regimen> = {
 }
 
 /** Классификация давления и сахара — пороги, по которым приложение зовёт скорую. */
-export { classify, isWithinTarget, alertFor, glucoseCeiling, ALL_CATEGORIES } from '../src/logic/classify'
+export { classify, isWithinTarget, alertFor, glucoseCeiling, classifyGlucose, glucoseAlertFor, ALL_CATEGORIES } from '../src/logic/classify'
 /** Статистика для отчёта врачу. */
 export { describe, summarize, filterByPeriod, dailyAverages, movingAverage, glucoseMovingAverage, summarizeGlucose } from '../src/logic/stats'
 
@@ -398,6 +403,9 @@ export {
   occurrencesOf,
   resultFor,
   lastResult,
+  parseLabNumber,
+  formatLabValues,
+  withResultUnits,
   nextDue,
   labState,
   describeDue,

@@ -5,7 +5,7 @@
  * в границе — это либо ложная тревога у здорового, либо молчание у того, кому
  * плохо. Каждая граница проверяется с обеих сторон.
  */
-import { classify, isWithinTarget, alertFor, glucoseCeiling } from './build/api.mjs'
+import { classify, isWithinTarget, alertFor, glucoseCeiling, classifyGlucose, glucoseAlertFor } from './build/api.mjs'
 
 export function run() {
   let failures = 0
@@ -36,6 +36,7 @@ export function run() {
   check('категория берётся по худшему показателю', k(125, 95) === 'ht1')
 
   check('134/84 — в цели по умолчанию', isWithinTarget(134, 84) === true)
+  check('перепутанные значения не засчитываются в цель', !isWithinTarget(70, 80))
   check('135/84 — уже вне цели', isWithinTarget(135, 84) === false)
   check('134/85 — вне цели по диастолическому', isWithinTarget(134, 85) === false)
   check('цель врача 130/80: 129/79 внутри', isWithinTarget(129, 79, 130, 80) === true)
@@ -50,8 +51,24 @@ export function run() {
   check('90/59 — гипотензия по диастолическому', alertFor(90, 59)?.kind === 'hypotension')
   check('90/60 — без тревоги', alertFor(90, 60) === null)
   check('текст криза зовёт скорую', /скорую/.test(alertFor(185, 100)?.text ?? ''))
+  for (const [s,d] of [[80,120], [120,120], [180,0], [NaN,80], [180,NaN]]) {
+    check(`${s}/${d} без оценки и предупреждения`, k(s,d) === 'invalid' && alertFor(s,d) === null)
+  }
+  for (const [s, category, severity] of [[140,'ht1','hypotension'], [160,'ht2','severe'], [185,'ht3','crisis']]) {
+    const alert = alertFor(s,55)
+    check(`${s}/55 не скрывает высокое верхнее или низкое нижнее`,
+      k(s,55) === category && alert?.kind === severity && /Нижнее/.test(alert.text) && !/Пониженное давление/.test(alert.text))
+  }
 
   const targets = { fastingMax: 7, postMealMax: 10, low: 3.9 }
+  const wide = { fastingMax: 18, postMealMax: 20, low: 2 }
+  for (const [value, level, warning] of [[2.8,'low','crisis'],[3,'normal'],[13.8,'normal'],
+    [13.9,'high','severe'],[16.6,'high','severe'],[16.7,'high','crisis'],[17,'high','crisis']]) {
+    check(`сигнал и оценка согласованы при широких целях, ${value}`,
+      glucoseAlertFor(value, wide)?.kind === warning &&
+      ['fasting','after-meal','before-meal','bedtime','night','unknown'].every(context =>
+        classifyGlucose(value, context, wide).level === (context === 'unknown' && !warning ? 'unknown' : level)))
+  }
   check('натощак — свой порог', glucoseCeiling('fasting', targets) === 7)
   check('после еды — свой порог', glucoseCeiling('after-meal', targets) === 10)
 

@@ -30,6 +30,7 @@
 import { historyState, intakeStates, mergeHistoryState, mergeIntakeStates, projectIntakes } from './intakeState'
 import { hasSharedStableProfile, MAX_PEOPLE, redirectPerson, sameLegacyFamily } from './people'
 import { stockUnitOf } from './units'
+import { labRowsForMerge } from './labs'
 import { consumeLots, lotsOf, snapshotLots } from './stockLots'
 import type { LabResult, LabTest, Measurement, Medicine, Person, Regimen, Tombstone } from '../types'
 
@@ -238,8 +239,9 @@ export function mergeMedicine(своя: Medicine, чужая: Medicine): { next:
 export function mergeLab(свой: LabTest, чужой: LabTest): LabTest | null {
   const свежее = когда(чужой) > когда(свой) ? чужой : свой
   const результаты = new Map<string, LabResult>()
-  for (const r of свой.results) результаты.set(r.id, r)
-  for (const r of чужой.results) {
+  const rows = labRowsForMerge(свой, чужой)
+  for (const r of rows(свой)) результаты.set(r.id, r)
+  for (const r of rows(чужой)) {
     const есть = результаты.get(r.id)
     // При совпадении идентификаторов побеждает сторона, которую правили позже:
     // человек мог исправить опечатку в числе.

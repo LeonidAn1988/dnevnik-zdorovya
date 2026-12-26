@@ -106,6 +106,10 @@ export function run() {
   check('препарат без расписания в календарь не идёт', countCalendarEvents([med({})]) === 0)
   check('пустая аптечка даёт пустой календарь', (buildCalendar([], now).match(/BEGIN:VEVENT/g) ?? []).length === 0)
 
+  const midnight = new Date(2026, 7, 14).getTime()
+  const atStart = med({ times: ['00:00'], startedAt: midnight, endsAt: midnight })
+  check('первый день курса с полуночи', buildCalendar([atStart], now).includes('DTSTART:20260814T000000'))
+  check('в последний день не считать прошедшее событие', _countCalendarEvents(вПриёмы([atStart]), midnight + 1000) === 0)
   const заранее = buildCalendar([med({ times: ['08:00'] })], now, { alarmBefore: 15 })
   check('будильник за 15 минут', заранее.includes('TRIGGER:-PT15M'))
 

@@ -72,7 +72,7 @@ import { Onboarding } from './ui/Onboarding'
 import { WhosePhone } from './ui/WhosePhone'
 import { CabinetPersonFilter, PersonSwitch } from './ui/People'
 import { stockForPerson } from './logic/cabinet'
-import { activePersonOf, deviceUserOf, distinctName, glucoseTargetsOf, intakesOfPerson, namesakesOf, ProfileChangedError, redirectPerson, shouldAskWhose, tallyOf, targetsOf, intakeSlotsOf } from './logic/people'
+import { activePersonOf, confirmedReadingOwner, deviceUserOf, distinctName, glucoseTargetsOf, intakesOfPerson, namesakesOf, ProfileChangedError, redirectPerson, shouldAskWhose, tallyOf, targetsOf, intakeSlotsOf } from './logic/people'
 import { attentionOf, attentionIn } from './logic/attention'
 import { dosing, dosings, newRegimenId, orphanRegimens, RegimenConflictError, regimenFinished } from './logic/regimen'
 import { Intake } from './ui/Intake'
@@ -367,7 +367,7 @@ export default function App() {
       ? (узелПодэкрана.sub as Subscreen)
       : null
   const узелЧеловека = stack.find((node) => node.kind === 'person')
-  const открытыйЧеловек = узелЧеловека && узелЧеловека.kind === 'person' ? узелЧеловека.id : null
+  const открытыйЧеловек = узелЧеловека?.id
   const settingsRegion = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (ready && tab === 'settings') settingsRegion.current?.focus({ preventScroll: true })
@@ -653,8 +653,8 @@ export default function App() {
   )
 
   const handleImport = useCallback(
-    async (incoming: Measurement[]) => {
-      const added = await addNewMeasurements(incoming)
+    async (incoming: Measurement[], stats?: import('./types').MeasurementImportStats) => {
+      const added = await addNewMeasurements(incoming, true, stats)
       await refresh()
       return added.length
     },
@@ -838,6 +838,31 @@ export default function App() {
     },
     [refreshMedicines],
   )
+
+  const handleCreatePerson = async (draft: SettingsData['people'][number]) => {
+    // Проверяем тот состав семьи, который видел человек. Хранилище повторно
+    // сверяет его в одной транзакции с добавлением и выбором профиля.
+    const origin = stackRef.current
+    const before = settings
+    if (settingsRef.current.people !== before.people) throw new ProfileChangedError()
+    let saved: SettingsData
+    try {
+      saved = await saveSettingsChange(before, {
+        ...before, people: [...before.people, draft], activePerson: draft.id,
+      })
+    } catch (error) {
+      if (error instanceof ProfileChangedError) {
+        const fresh = await loadSettings()
+        if (settingsRef.current === before) setSettings(fresh)
+      }
+      throw error
+    }
+    setSettings(prev => prev === before ? saved : prev.people !== before.people ? prev : {
+      ...prev, people: saved.people, activePerson: prev.activePerson === before.activePerson ? draft.id : prev.activePerson,
+    })
+    if (settingsRef.current.activePerson === draft.id) setCabinetPerson(draft.id)
+    setStack(current => current === origin ? replaceTop(current, { kind: 'person', id: draft.id }) : current)
+  }
 
   /** Удаляем только пустой профиль; записи никогда не меняют владельца автоматически. */
   const handleDeletePerson = useCallback(
@@ -1509,13 +1534,12 @@ export default function App() {
    * если кнопку прибора потом переназначили. У прежних поля нет, и они
    * по-прежнему следуют за кнопкой: так же, как до этой версии.
    */
-  const mine = useMemo(
-    () =>
-      measurements.filter((m) =>
-        m.person ? m.person === person?.id : deviceUser !== null && m.user === deviceUser,
-      ),
-    [measurements, deviceUser, person],
+  const mine = useMemo(() => person ? measurements.filter(m =>
+    confirmedReadingOwner(settings.people, m) === person.id) : [],
+    [measurements, settings.people, person],
   )
+  const ambiguousMemory = deviceUser !== null && settings.people.filter(p => p.deviceUser === deviceUser).length > 1
+    && measurements.some(m => !m.person && m.user === deviceUser)
   const [correction, setCorrection] = useState<{
     reading: Measurement; owner: string; route: string; deletable: boolean
   } | null>(null)
@@ -1652,7 +1676,7 @@ export default function App() {
   // Имя пациента в отчёте — имя человека, а не подпись кнопки на приборе.
   // «Я» именем в документе не считается: в отчёте, который несут врачу, это
   // выглядит так, будто дневник вели не глядя. Отчёт попросит вписать имя.
-  const patientName = person?.name?.trim() || 'Пользователь'
+  const patientName = person ? distinctName(settings.people, person) : 'Пользователь'
 
   // Знакомство — до всего остального, но только на пустом дневнике: тому, кто
   // обновился с записями, знакомиться не с чем, и показывать ему анкету значит
@@ -2427,6 +2451,8 @@ export default function App() {
       {tab === 'labs' && (
         <Labs key={person?.id ?? "none"}
           labs={labs}
+          people={settings.people}
+          selectedPeople={settings.remindersOn ? selectedReminderPeople : []}
           regimens={regimens}
           person={person?.id ?? ''}
           personName={settings.people.length > 1 ? profileName : null}
@@ -2441,6 +2467,10 @@ export default function App() {
 
       {tab === 'report' && (
         <>
+        {ambiguousMemory && <div className="no-print" role="status">
+          <Banner tone="warning">Кнопка {deviceUser} указана у нескольких людей. Замеры без владельца исключены.
+            Проверьте привязки в разделе «Настройки → Люди».</Banner>
+        </div>}
         {concept && <div className="stack concept-report-insights no-print">
           <div className="concept-heading"><h2>Динамика · {patientName || person?.name || 'Я'}</h2></div>
           <PeriodPicker value={period} onChange={setPeriod} />
@@ -2467,6 +2497,7 @@ export default function App() {
           glucoseSummary={glucoseSummary}
           glucoseTargets={glucoseTargets}
           patient={patientName}
+          family={settings.people.length > 1}
           onFixName={кНастройкамЧеловека}
           periodLabel={periodLabel}
           targetSys={targets.sys}
@@ -2482,7 +2513,7 @@ export default function App() {
 
       {tab === 'settings' && (
         <div ref={settingsRegion} tabIndex={-1} role="region"
-          aria-label={открытыйЧеловек ? distinctName(settings.people, settings.people.find(p => p.id === открытыйЧеловек)) : подэкранНастроек ? SUBSCREEN_TITLE[подэкранНастроек] : 'Настройки'}>
+          aria-label={открытыйЧеловек === null ? 'Новый профиль' : открытыйЧеловек ? distinctName(settings.people, settings.people.find(p => p.id === открытыйЧеловек)) : подэкранНастроек ? SUBSCREEN_TITLE[подэкранНастроек] : 'Настройки'}>
         <Settings
           online={<>
             <AccountPanel account={account} linx={<LinxSettings live={linx} />} autoBackup={!!backup.target}
@@ -2507,6 +2538,7 @@ export default function App() {
           onStartTour={setКурс}
           onMerge={handleMergePeople}
           onDeletePerson={handleDeletePerson}
+          onCreatePerson={handleCreatePerson}
           onOpen={(next) => открыть({ kind: 'sub', sub: next })}
           onOpenPerson={(id) => открыть({ kind: 'person', id })}
           onBack={назад}

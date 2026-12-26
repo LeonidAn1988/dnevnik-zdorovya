@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MeasureSubject } from '../logic/course'
 import { distinctName, MAX_PEOPLE } from '../logic/people'
-import { doseKey, MAX_LABS_PER_PERSON, medicinesForReminder, planReminders, snoozeIsRelevant, type LabSubject } from '../logic/reminders'
+import { doseKey, labSubjects, medicinesForReminder, planReminders, snoozeIsRelevant } from '../logic/reminders'
 import { reminderPeopleOf } from '../logic/reminderAudience'
 import type { Reminder, ReminderAction, ReminderKey } from '../platform/ports'
 import { getAllMedicines, getAllRegimens, loadSettings } from '../db/store'
@@ -172,33 +172,16 @@ export function useReminders({
     // общим: курс измерений бывает у того, кто таблеток не пьёт вовсе.
     // Анализы идут вместе с приёмами и меряются тем же переключателем: он
     // называется «напоминания», а не «напоминания о таблетках».
-    const анализы: LabSubject[] = []
-    const счётчик = new Map<string, number>()
-    for (const test of labs) {
-      if (!принимаетРасписание(test.owner)) continue
-      const место = people.findIndex((p) => p.id === test.owner)
-      const номер = счётчик.get(test.owner) ?? 0
-      счётчик.set(test.owner, номер + 1)
-      // Больше восьми на человека не ставим: в номере уведомления под анализ
-      // отведено три разряда, и девятый получил бы номер первого — одно
-      // напоминание сняло бы другое. Молча путать напоминания хуже, чем не
-      // поставить их вовсе; сам анализ при этом виден на своём экране.
-      if (номер >= MAX_LABS_PER_PERSON) continue
-      анализы.push({
-        test,
-        person: test.owner,
-        name: personName(test.owner),
-        index: место >= 0 ? место : 0,
-        testIndex: номер,
-      })
-    }
+    const now = Date.now()
+    const анализы = enabled ? labSubjects(labs, regimens, now, people, selectedPeople).subjects
+      .map(subject => ({ ...subject, name: personName(subject.test.owner) })) : []
 
     const planInput = {
       medicines: enabled ? medicines.filter(m => принимаетРасписание(m.person)) : [],
       subjects: subjects.filter(s => принимаетРасписание(s.person)),
-      labs: enabled ? анализы : [],
+      labs: анализы,
       regimens,
-      now: Date.now(),
+      now,
       options: { repeat, personOf, personName },
     }
     const wanted = [...planReminders(planInput), ...extraReminders.filter(r => r.kind === 'stock' ? people.some(p => acceptsPerson(p.id)) : acceptsPerson(r.person))].sort((a,b) => a.at-b.at).slice(0,400)

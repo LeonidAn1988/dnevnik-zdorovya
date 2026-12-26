@@ -9,7 +9,7 @@
  */
 
 import { diaryTransaction } from './diaryWrites'
-import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, Tombstone } from '../../types'
+import type { GlucoseReading, LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, Tombstone } from '../../types'
 import type { LabDeletion, StoragePort } from '../ports'
 import { deleteMedicineWithCourses, saveMedicineEdit } from './medicineEdits'
 import type { LegacyMedicine } from '../../logic/split'
@@ -63,6 +63,26 @@ function sameMeasurement(current: Measurement, expected: Measurement): boolean {
 // И при правке, и при удалении берём состав семьи из транзакции записи.
 function sameMeasurementOwner(people: Settings['people'] | undefined, current: Measurement, owner?: string): boolean {
   return owner === undefined || owner === (people?.length ? readingOwnerId(people, current) : current.person)
+}
+
+/** До 0.70 ключ глюкометра включал только кнопку тонометра и секунду.
+ * Чужой прибор в эту же секунду — отдельное измерение. Коллизию одной
+ * записи с другим владельцем или значением нельзя считать повтором.
+ * Заметку и момент еды человек мог уточнить после загрузки. */
+function matchesMeterReading(people: Settings['people'] | undefined, saved: Measurement, incoming: GlucoseReading) {
+  if (saved.id !== incoming.id && saved.device && saved.device !== incoming.device) return false
+  if (saved.kind !== 'glucose' || saved.source !== 'device' || saved.device !== incoming.device) {
+    throw new Error('Выгрузка отменена. Не удалось различить источники замеров с одинаковым временем. Проверьте историю сахара.')
+  }
+  const owners = people?.filter(p => p.deviceUser === saved.user)
+  const owner = saved.person ?? (owners?.length === 1 ? owners[0].id : null)
+  if (!owner || owner !== incoming.person) {
+    throw new ProfileChangedError('Выгрузка отменена. Замер глюкометра уже есть в дневнике. Проверьте, кому он принадлежит.')
+  }
+  if ((saved.meterMmol ?? saved.mmol) !== incoming.mmol) {
+    throw new Error('Выгрузка отменена. Значение сахара в дневнике отличается от показания глюкометра. Сверьте историю с прибором.')
+  }
+  return true
 }
 
 // Две операции могут получить одну миллисекунду updatedAt. Сверяем также
@@ -562,7 +582,8 @@ export const webStorage: StoragePort = {
     })
   },
 
-  async addNewMeasurements(items, stamp = true) {
+  async addNewMeasurements(items, stamp = true, stats) {
+    if (stats) stats.ambiguousDeletions = 0
     if (items.length === 0) return []
     const db = await openDb()
     const at = Date.now()
@@ -571,27 +592,55 @@ export const webStorage: StoragePort = {
       const readings = transaction.objectStore(MEASUREMENTS)
       const graves = transaction.objectStore(TOMBSTONES)
       const linked = transaction.objectStore(META).getKey(ACCOUNT_STATE)
-      const seen = new Set<string>()
+      const seen = new Map<string, Measurement>()
       const added: Measurement[] = []
+      let ambiguousDeletions = 0
       let failure: unknown
       const abort = (error: unknown) => { failure = error; transaction.abort() }
-      transaction.oncomplete = () => resolve(added)
+      transaction.oncomplete = () => {
+        if (stats) stats.ambiguousDeletions = ambiguousDeletions
+        resolve(added)
+      }
       transaction.onerror = () => reject(failure ?? transaction.error)
       transaction.onabort = () => reject(failure ?? transaction.error ?? new Error('Выгрузка измерений не сохранена'))
       withCurrentProfiles(transaction, items.map(item => item.person), people => {
         for (const item of items) {
-          if (seen.has(item.id)) continue
-          seen.add(item.id)
-          const existing = readings.getKey(item.id)
+          const meter = item.kind === 'glucose' && item.source === 'device' && item.id.startsWith('gm:') ? item : null
+          if (meter && (!meter.person || !meter.device)) {
+            throw new ProfileChangedError('Выберите профиль и повторите выгрузку с глюкометра.')
+          }
+          const earlier = seen.get(item.id)
+          if (earlier) {
+            if (meter) matchesMeterReading(people, earlier, meter)
+            continue
+          }
+          seen.set(item.id, item)
+          // После переназначения кнопки прежний ключ мог относиться к любой
+          // из двух памятей. Старые следы удаления владельца не содержат.
+          const legacy = meter ? [1, 2].map(user => {
+            const key = `g${user}-${Math.floor(meter.ts / 1000)}`
+            return { saved: readings.get(key), grave: graves.getKey(key) }
+          }) : []
+          const existing = meter ? readings.get(item.id) : readings.getKey(item.id)
           const grave = graves.getKey(item.id)
-          // IndexedDB executes requests in order. Both lookups are complete here.
+          // All lookups above complete before this final request.
           grave.onsuccess = () => {
-            if (existing.result !== undefined || grave.result !== undefined) return
             try {
+              if (grave.result !== undefined) return
+              if (existing.result !== undefined) {
+                if (meter) matchesMeterReading(people, existing.result, meter)
+                return
+              }
+              if (meter && legacy.some(({ grave }) => grave.result !== undefined)) {
+                ambiguousDeletions++
+                return
+              }
+              if (meter && legacy.some(({ saved }) => saved.result && matchesMeterReading(people, saved.result, meter))) return
               // Omron downloads both memories in one pass. Check only new
               // points, after deduplication. Never transfer an unidentified
               // button to the active profile, or silently import half a batch.
-              let reading = stamp ? { ...item, updatedAt: at } : item
+              const incoming = meter ? { ...meter, meterMmol: meter.mmol } : item
+              let reading = stamp ? { ...incoming, updatedAt: at } : incoming
               if (linked.result !== undefined && item.source === 'device') {
                 if (item.kind === 'bp') {
                   const owners = people?.filter(person => person.deviceUser === item.user)

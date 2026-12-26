@@ -22,6 +22,7 @@
     "photos": "node tools/photos.mjs",
     "test:dst": "node tools/test-dst.mjs",
     "numbers": "node tools/numbers.mjs",
+    "test:p1": "node tests/p1-profile.mjs && node tests/p1-export.mjs && node tests/p1-med.mjs && node tests/p1-measure.mjs",
     "test:review": "node tests/review-integration.mjs && node tests/review-native-adapter.mjs && node tests/review-native-exact.mjs && node tests/review-photo-back.mjs",
     "test:update": "node tests/update-integration.mjs",
     "test:course-medicine": "node tests/course-medicine-ui.mjs",

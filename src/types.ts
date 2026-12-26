@@ -72,7 +72,7 @@ export interface BpReading extends MeasurementBase {
  * Момент замера относительно еды. Обязателен: значение глюкозы без него
  * не интерпретируется — 9 ммоль/л натощак и через два часа после еды значат разное.
  */
-export type GlucoseContext = 'fasting' | 'before-meal' | 'after-meal' | 'bedtime' | 'night'
+export type GlucoseContext = 'fasting' | 'before-meal' | 'after-meal' | 'bedtime' | 'night' | 'unknown'
 
 export const GLUCOSE_CONTEXT_LABELS: Record<GlucoseContext, string> = {
   fasting: 'Натощак',
@@ -80,6 +80,7 @@ export const GLUCOSE_CONTEXT_LABELS: Record<GlucoseContext, string> = {
   'after-meal': 'Через 2 часа после еды',
   bedtime: 'Перед сном',
   night: 'Ночью',
+  unknown: 'Момент неизвестен',
 }
 
 /** Порядок чипов момента замера — как идёт день. */
@@ -95,16 +96,24 @@ export const GLUCOSE_CONTEXT_SHORT: Record<GlucoseContext, string> = {
   'after-meal': '2 ч после еды',
   bedtime: 'Перед сном',
   night: 'Ночью',
+  unknown: 'Момент неизвестен',
 }
 
 export interface GlucoseReading extends MeasurementBase {
   kind: 'glucose'
   /** Концентрация глюкозы, ммоль/л — единица, принятая в России и Европе. */
   mmol: number
+  /** Исходное показание глюкометра для сверки при повторной выгрузке. */
+  meterMmol?: number
   context: GlucoseContext
 }
 
 export type Measurement = BpReading | GlucoseReading
+
+/** У старого следа удаления неизвестны прибор и владелец. */
+export interface MeasurementImportStats {
+  ambiguousDeletions: number
+}
 
 export const isBp = (m: Measurement): m is BpReading => m.kind === 'bp'
 export const isGlucose = (m: Measurement): m is GlucoseReading => m.kind === 'glucose'
@@ -887,6 +896,9 @@ export interface LabResult {
   /** День сдачи — местная полночь. */
   day: number
   values: number[]
+  /** Единица на момент ввода. null — её не было. Только в старых записях
+   * поле отсутствует, для них до смены единицы берём подпись карточки. */
+  unit?: string | null
   /** Что написано в бланке своими словами. */
   note?: string
 }

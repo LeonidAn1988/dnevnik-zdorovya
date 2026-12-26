@@ -1,4 +1,5 @@
 import { sameLegacyFamily } from '../logic/people'
+import { labRowsForMerge } from '../logic/labs'
 import type { LabResult, LabTest, Measurement, Regimen, Tombstone } from '../types'
 import { cgm } from './cgmMerge'
 import { Merge, newest, rows } from './commonMerge'
@@ -21,12 +22,13 @@ function tombstones(...all: (AccountData | null)[]) {
 function lab(ctx: Merge, old: LabTest | undefined, a: LabTest, b: LabTest) {
   const label = 'Анализ · ' + a.name
   const fields = ctx.fields(['lab', a.id], label, old, a, b, ['results', 'updatedAt'])
+  const resultsOf = labRowsForMerge(a, b, old)
   const results = rows(
-    old?.results,
-    a.results,
-    b.results,
+    old && resultsOf(old),
+    resultsOf(a),
+    resultsOf(b),
     (before, left, right) =>
-      ctx.fields(['result', a.id, left.id], label, before, left, right, [], { результат: ['values', 'day'] }),
+      ctx.fields(['result', a.id, left.id], label, before, left, right, [], { результат: ['values', 'day', 'unit'] }),
     {
       absence: (before, left, right) =>
         ctx.value(['result', a.id, before.id], label, before, left, right, (row?: LabResult) =>
@@ -113,7 +115,7 @@ export function mergeAccount(
     local.labs.map(moveLab),
     remote.labs.map(moveLab),
     (before, a, b) => lab(ctx, before, a, b),
-    { deleted: deleted('lab') }
+    { deleted: deleted('lab'), always: true }
   )
   const lookup = new Map(labs.map((item) => [item.id, item.name]))
   const photo = (before: AccountPhoto | undefined, a?: AccountPhoto, b?: AccountPhoto) => {

@@ -1,8 +1,8 @@
-import { Fragment, useContext, useState } from 'react'
+import { Fragment, useContext } from 'react'
 import type { BpReading } from '../types'
 import { CategoryBadge } from './bits'
 import { SCALE_NOTE } from '../logic/disclaimer'
-import { BpEditor, OrbitEditContext } from './EditRow'
+import { BpEditor, OrbitEditContext, useEditableRows } from './EditRow'
 import { PencilIcon } from './icons'
 
 const DATE_TIME = new Intl.DateTimeFormat('ru-RU', {
@@ -36,13 +36,12 @@ export function Readings({
   onUpdate?: (reading: BpReading, expected: BpReading) => Promise<void>
 }) {
   const orbitEdit = useContext(OrbitEditContext)
-  const [editingId, setEditingId] = useState<string | null>(null)
+  const { rows, editingId, setDraft, close, missing } = useEditableRows(readings)
 
-  if (readings.length === 0) {
+  if (rows.length === 0) {
     return <div className="chart__empty">За выбранный период измерений нет</div>
   }
 
-  const rows = [...readings].sort((a, b) => b.ts - a.ts)
   const editable = Boolean(onUpdate)
   const columns = 6 + (onDelete || editable ? 1 : 0)
 
@@ -71,7 +70,7 @@ export function Readings({
 
             return (
               <Fragment key={reading.id}>
-                <tr data-editing={editing || undefined}>
+                <tr data-editing={editing || undefined} style={editing && missing ? { display: 'none' } : undefined}>
                   <td data-col="when">{DATE_TIME.format(reading.ts)}</td>
                   <td data-col="val" className="num">
                     {reading.sys}/{reading.dia}
@@ -99,7 +98,7 @@ export function Readings({
                             aria-label={`Изменить измерение от ${DATE_TIME.format(reading.ts)}`}
                             aria-haspopup={orbitEdit ? 'dialog' : undefined}
                             aria-expanded={orbitEdit ? undefined : editing}
-                            onClick={() => orbitEdit ? orbitEdit(reading, !!onDelete) : setEditingId(editing ? null : reading.id)}
+                            onClick={() => orbitEdit ? orbitEdit(reading, !!onDelete) : setDraft(editing ? null : reading)}
                           >
                             <PencilIcon />
                           </button>
@@ -112,16 +111,16 @@ export function Readings({
                 {editing && onUpdate && (
                   <tr data-editor="true" className="no-print">
                     <td colSpan={columns}>
-                      <BpEditor
+                      <BpEditor missing={missing}
                         onDelete={onDelete ? async original => {
                           await onDelete(original)
-                          setEditingId(id => id === original.id ? null : id)
+                          close(original.id)
                         } : undefined}
                         reading={reading}
-                        onCancel={() => setEditingId(null)}
+                        onCancel={() => close(reading.id)}
                         onSave={async (next, original) => {
                           await onUpdate(next, original)
-                          setEditingId(null)
+                          close(reading.id)
                         }}
                       />
                     </td>

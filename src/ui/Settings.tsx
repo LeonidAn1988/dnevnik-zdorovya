@@ -25,6 +25,7 @@ import { DisplayPresets } from './DisplayPresets'
 import { AppearanceChooser } from './AppearanceChooser'
 import { isConceptStyle } from '../logic/appearance'
 import { reminderPeopleOf } from '../logic/reminderAudience'
+import { labReminderQueue } from '../logic/reminders'
 import type { ImportResult } from '../logic/io'
 import { platform } from '../platform/ports'
 import { activePersonOf, glucoseTargetsOf, targetsOf } from '../logic/people'
@@ -42,7 +43,7 @@ import type { UpdateState } from './useUpdate'
 import { BackupScreen } from './BackupScreen'
 import { FamilyScreen } from './Family'
 import { PHARMACIES, describePharmacies } from '../logic/pharmacies'
-import { People, PersonScreen, PersonSwitch } from './People'
+import { NewPersonScreen, People, PersonScreen, PersonSwitch } from './People'
 import type { BackupStatus } from './useBackup'
 import type { FamilySyncStatus } from './useFamilySync'
 import {
@@ -60,6 +61,8 @@ import {
   describeTargets,
   lockedSection,
   setGlucoseTargets,
+  glucoseTargetFields,
+  glucoseTargetErrors,
   setTargets,
   setTrackGlucose,
   toggleSection,
@@ -300,6 +303,36 @@ function NormField({
   )
 }
 
+type SugarTargets = ReturnType<typeof glucoseTargetsOf>
+
+/** Границы связаны. До подтверждения всей группы ни одна цифра не меняет дневник. */
+function SugarFields({ saved, onSave }: { saved: SugarTargets; onSave: (next: SugarTargets) => void }) {
+  const show = (n: number) => String(n).replace('.', ',')
+  const [values, setValues] = useState(() => ({
+    low: show(saved.low), fastingMax: show(saved.fastingMax), postMealMax: show(saved.postMealMax),
+  }))
+  const keys = Object.keys(glucoseTargetFields) as (keyof SugarTargets)[]
+  const read = (s: string) => /^\d+([.,]\d)?$/.test(s.trim()) ? Number(s.replace(',', '.')) : NaN
+  const next = { low: read(values.low), fastingMax: read(values.fastingMax), postMealMax: read(values.postMealMax) }
+  const dirty = keys.some(key => next[key] !== saved[key])
+  const errors = glucoseTargetErrors(next)
+  return <>
+    <div className="grid grid--two" style={{ marginTop: 'var(--space-4)' }}>
+      {keys.map(key => <NumberField key={key} {...glucoseTargetFields[key]} size="compact" step={0.1} decimals={1}
+        value={values[key]} error={errors[key]}
+        onChange={action => setValues(prev => ({
+          ...prev, [key]: typeof action === 'function' ? action(prev[key]) : action,
+        }))}
+      />)}
+    </div>
+    {dirty && <>
+      <p className="muted">Сейчас действует порог {show(saved.low)}, натощак до {show(saved.fastingMax)}, после еды до {show(saved.postMealMax)} ммоль/л.</p>
+      <button type="button" className="btn btn--primary" disabled={!!Object.keys(errors).length}
+        onClick={() => onSave(next)}>Сохранить границы</button>
+    </>}
+  </>
+}
+
 /** Нормы: целевое давление и дневник сахара с порогами — у каждого свои. */
 function TargetsScreen({ settings, onPatch, onBack }: Общее & { onBack: () => void }) {
   const кто = activePersonOf(settings)
@@ -362,41 +395,8 @@ function TargetsScreen({ settings, onPatch, onBack }: Общее & { onBack: () 
         </label>
 
         <Reveal open={settings.trackGlucose}>
-          <div className="grid grid--two" style={{ marginTop: 'var(--space-4)' }}>
-            <NormField
-              key={`fastingMax-${кто?.id ?? 'один'}`}
-              label="Норма натощак, ммоль/л"
-              value={сахар.fastingMax}
-              min={3}
-              max={20}
-              start={7}
-              step={0.1}
-              decimals={1}
-              onCommit={(fastingMax) => onPatch(setGlucoseTargets(settings, кто?.id ?? null, { ...сахар, fastingMax }))}
-            />
-            <NormField
-              key={`postMealMax-${кто?.id ?? 'один'}`}
-              label="Через 2 часа после еды"
-              value={сахар.postMealMax}
-              min={3}
-              max={25}
-              start={10}
-              step={0.1}
-              decimals={1}
-              onCommit={(postMealMax) => onPatch(setGlucoseTargets(settings, кто?.id ?? null, { ...сахар, postMealMax }))}
-            />
-            <NormField
-              key={`low-${кто?.id ?? 'один'}`}
-              label="Порог низкого сахара"
-              value={сахар.low}
-              min={2}
-              max={6}
-              start={3.9}
-              step={0.1}
-              decimals={1}
-              onCommit={(low) => onPatch(setGlucoseTargets(settings, кто?.id ?? null, { ...сахар, low }))}
-            />
-          </div>
+          <SugarFields key={JSON.stringify([кто?.id, сахар])} saved={сахар}
+            onSave={next => onPatch(setGlucoseTargets(settings, кто?.id ?? null, next))} />
           <div className="muted" style={{ marginTop: 'var(--space-3)' }}>
             Значения по умолчанию — общие ориентиры. При диабете цели назначает врач.
           </div>
@@ -419,6 +419,7 @@ export function Settings({
   onStartTour,
   onMerge,
   onDeletePerson,
+  onCreatePerson,
   onClearAll,
   backup,
   family,
@@ -464,8 +465,8 @@ export function Settings({
    * отрисованы, и аппаратная «Назад», о которой знает только приложение.
    */
   screen: Subscreen | null
-  /** Человек, чей экран открыт внутри «Людей». */
-  person: string | null
+  /** undefined — список, null — черновик, строка — открытый профиль. */
+  person: string | null | undefined
   onOpen: (screen: Subscreen) => void
   /** Запустить гайд-курс: подсветка идёт поверх всего приложения, не здесь. */
   onStartTour: (key: string) => void
@@ -473,7 +474,8 @@ export function Settings({
   onMerge: (loser: string, winner: string, reviewed?: readonly Measurement[]) => Promise<void>
   /** Проверить записи и удалить только пустой профиль. */
   onDeletePerson: (who: string) => Promise<void>
-  onOpenPerson: (id: string) => void
+  onOpenPerson: (id: string | null) => void
+  onCreatePerson: (person: SettingsData['people'][number]) => Promise<void>
   onBack: () => void
 }) {
   const patch = (fields: Partial<SettingsData>) => onChange({ ...settings, ...fields })
@@ -485,6 +487,8 @@ export function Settings({
   if (screen === 'pharmacies') return <PharmaciesScreen settings={settings} onPatch={patch} onBack={onBack} />
 
   if (screen === 'people') {
+    if (person === null) return <NewPersonScreen people={settings.people} measurements={measurements}
+      onCreate={onCreatePerson} onBack={onBack} />
     const открытый = settings.people.find((p) => p.id === person)
     if (открытый) {
       return (
@@ -511,7 +515,6 @@ export function Settings({
         measurements={measurements}
         regimens={regimens}
         labs={labs}
-        onChange={patch}
         onOpenPerson={onOpenPerson}
         onBack={onBack}
       />
@@ -523,6 +526,7 @@ export function Settings({
       <div className="stack">
         <BackBar onBack={onBack} />
         <Reminders
+          labOwners={labReminderQueue(labs, regimens, Date.now(), settings.people, reminderPeopleOf(settings)).owners}
           supplyWarningDays={settings.supplyWarningDays}
           expiryWarningDays={settings.expiryWarningDays}
           medicines={intakes.filter(c => reminderPeopleOf(settings).includes(c.person))}

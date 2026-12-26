@@ -15,6 +15,18 @@ export const OrbitEditContext = createContext<((reading: Measurement, deletable?
  * месте, окружение остаётся видимым, отмена возвращает всё как было.
  */
 
+/** Если при обновлении истории исходная строка исчезла, оставляем только
+ * редактор с тем же React-ключом. Черновик не попадает в сводку или печать.
+ * Списки привязаны к профилю через key в App. */
+export function useEditableRows<T extends Measurement>(readings: T[]) {
+  const [draft, setDraft] = useState<T | null>(null)
+  const rows = [...readings].sort((a, b) => b.ts - a.ts)
+  const missing = !!draft && !rows.some(row => row.id === draft.id)
+  if (missing) rows.unshift(draft)
+  const close = (id: string) => setDraft(current => current?.id === id ? null : current)
+  return { rows, editingId: draft?.id, setDraft, close, missing }
+}
+
 // И правку, и удаление сверяем со снимком на момент открытия формы.
 // После обновления списка reading с тем же id уже может быть другим.
 export function useEditorState<T extends Measurement>(reading: T, onDelete?: (original: T) => Promise<void>) {
@@ -58,15 +70,17 @@ export function useEditorState<T extends Measurement>(reading: T, onDelete?: (or
 function Actions({
   onCancel,
   onDelete,
+  missing,
   busy,
 }: {
   onCancel: () => void
   onDelete?: () => void
   busy: boolean
+  missing: boolean
 }) {
   return (
     <div className="row editrow__actions">
-      <button type="submit" className="btn btn--primary" disabled={busy}>
+      <button type="submit" className="btn btn--primary" disabled={busy || missing}>
         Сохранить
       </button>
       <button type="button" className="btn" onClick={onCancel} disabled={busy}>
@@ -77,7 +91,7 @@ function Actions({
           сразу, без вопроса, а кнопка «Вернуть» показывалась вверху страницы —
           через несколько экранов от того места, где строка исчезла. Здесь
           человек уже остановился, чтобы что-то поправить. */}
-      {onDelete && (
+      {!missing && onDelete && (
         <button type="button" className="btn btn--sm btn--danger" onClick={onDelete} disabled={busy}>
           Удалить запись
         </button>
@@ -88,11 +102,13 @@ function Actions({
 
 export function BpEditor({
   reading,
+  missing = false,
   onSave,
   onCancel,
   onDelete,
 }: {
   reading: BpReading
+  missing?: boolean
   onSave: (next: BpReading, expected: BpReading) => Promise<void>
   onCancel: () => void
   /** Убрать запись. Живёт здесь, а не в строке списка: см. `Actions`. */
@@ -107,7 +123,7 @@ export function BpEditor({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
-    if (busy) return
+    if (busy || missing) return
     const sysChanged = sys !== String(original.sys)
     const diaChanged = dia !== String(original.dia)
     const pulseChanged = bpm !== String(original.bpm ?? '')
@@ -140,12 +156,12 @@ export function BpEditor({
   return (
     <form className="editrow" data-busy={busy || undefined} onSubmit={submit}>
       <div className="editrow__grid">
-        <NumberField label="Верхнее" value={sys} onChange={setSys} min={40} max={300} start={120} size="compact" autoFocus />
-        <NumberField label="Нижнее" value={dia} onChange={setDia} min={20} max={250} start={80} size="compact" />
-        <NumberField label="Пульс" value={bpm} onChange={setBpm} min={20} max={250} start={70} size="compact" />
+        <NumberField label="Верхнее" value={sys} onChange={v => { setSys(v); setError(null) }} min={40} max={300} start={120} size="compact" autoFocus />
+        <NumberField label="Нижнее" value={dia} onChange={v => { setDia(v); setError(null) }} min={20} max={250} start={80} size="compact" />
+        <NumberField label="Пульс" value={bpm} onChange={v => { setBpm(v); setError(null) }} min={20} max={250} start={70} size="compact" />
         <label className="field">
           <span>Дата и время</span>
-          <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+          <input type="datetime-local" value={when} onChange={(e) => { setWhen(e.target.value); setError(null) }} />
         </label>
         <label className="field">
           <span>Рука</span>
@@ -167,18 +183,21 @@ export function BpEditor({
         </div>
       )}
 
-      <Actions onCancel={onCancel} onDelete={remove} busy={busy} />
+      {missing && !error && <div role="alert">Записи больше нет в этом списке. Можно скопировать данные и закрыть черновик.</div>}
+      <Actions onCancel={onCancel} onDelete={remove} busy={busy} missing={missing} />
     </form>
   )
 }
 
 export function GlucoseEditor({
   reading,
+  missing = false,
   onSave,
   onCancel,
   onDelete,
 }: {
   reading: GlucoseReading
+  missing?: boolean
   onSave: (next: GlucoseReading, expected: GlucoseReading) => Promise<void>
   onCancel: () => void
   onDelete?: (original: GlucoseReading) => Promise<void>
@@ -190,7 +209,7 @@ export function GlucoseEditor({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
-    if (busy) return
+    if (busy || missing) return
     const changed = value !== String(original.mmol).replace('.', ',')
     if (changed && !validGlucose(value)) return setError('Введите сахар от 0,6 до 50,0 ммоль/л с точностью до десятых')
     const ts = editedTime()
@@ -256,7 +275,8 @@ export function GlucoseEditor({
         </div>
       )}
 
-      <Actions onCancel={onCancel} onDelete={remove} busy={busy} />
+      {missing && !error && <div role="alert">Записи больше нет в этом списке. Можно скопировать данные и закрыть черновик.</div>}
+      <Actions onCancel={onCancel} onDelete={remove} busy={busy} missing={missing} />
     </form>
   )
 }

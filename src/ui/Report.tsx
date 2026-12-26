@@ -10,8 +10,8 @@ import { describeRhythm } from '../logic/rhythm'
 import { Readings } from './Readings'
 import { GlucoseList } from './Glucose'
 import { Banner, CategoryBadge } from './bits'
-import type { LabResult, LabTest } from '../types'
-import { formatDay, lastResult } from '../logic/labs'
+import type { LabTest } from '../types'
+import { formatDay, formatLabValues } from '../logic/labs'
 import { adherence, historyTotal, KEEP_INTAKES_DAYS, perDayOf, perTimeOf, timesOf, formatCount, stageOn, startOfDay } from '../logic/medicines'
 import { doseUnit, packUnit } from '../logic/units'
 import { KIND_LABEL } from '../logic/drugs'
@@ -21,7 +21,7 @@ const DATE = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', y
 const DAY_MONTH = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' })
 const DAY_MS = 24 * 60 * 60 * 1000
 const DAY_PART_ORDER: DayPart[] = ['morning', 'day', 'evening', 'night']
-const GLUCOSE_ORDER: GlucoseContext[] = ['fasting', 'before-meal', 'after-meal', 'bedtime', 'night']
+const GLUCOSE_ORDER: GlucoseContext[] = ['fasting', 'before-meal', 'after-meal', 'bedtime', 'night', 'unknown']
 
 /** Колонки дневника: тот же порядок, что у суток. */
 const ЧАСТИ = ['morning', 'day', 'evening', 'night'] as const
@@ -187,6 +187,7 @@ export function Report({
   glucoseSummary,
   glucoseTargets,
   patient,
+  family = false,
   onFixName,
   periodLabel,
   targetSys,
@@ -206,6 +207,7 @@ export function Report({
   glucoseSummary: GlucoseSummary | null
   glucoseTargets: GlucoseTargets
   patient: string
+  family?: boolean
   /** Открыть настройки человека — отчёт требует имя и должен уметь туда отвести. */
   onFixName: () => void
   periodLabel: string
@@ -227,16 +229,13 @@ export function Report({
   // список остаётся ниже, под «Подробнее»: исходные цифры не прячем.
   const дневник = diaryByDays(readings, medicines)
 
-  /**
-   * Что показать врачу: последний результат по каждому анализу.
-   *
-   * Вся история в отчёт не идёт — это лист бумаги, а не журнал лаборатории.
-   * Анализы без единого результата пропускаем: строка «сдать 5 октября» врачу
-   * ничего не говорит, а отчёт удлиняет.
-   */
+  // Выводим каждую сдачу со своей единицей, в том числе две сдачи в один день.
+  const now = Date.now()
+  const periodDays = PERIODS.find((p) => p.key === period)?.days ?? null
+  const periodFrom = periodDays === null ? 0 : now - periodDays * DAY_MS
   const сданные = labs
-    .map((test) => ({ test, результат: lastResult(test) }))
-    .filter((x): x is { test: LabTest; результат: LabResult } => x.результат !== null)
+    .flatMap(test => test.results.map(результат => ({ test, результат })))
+    .filter(({ результат }) => результат.day >= periodFrom && результат.day <= now)
     .sort((a, b) => b.результат.day - a.результат.day)
   const курс = measurePlan
     ? courseReportText(courseReport(measurePlan, courseReadings.map((r) => r.ts), Date.now()), planTimes(measurePlan))
@@ -268,11 +267,6 @@ export function Report({
 
   const spans = [summary, glucoseSummary].filter(s => s !== null)
   const span = spans.length ? {firstTs: Math.min(...spans.map(s => s.firstTs)), lastTs: Math.max(...spans.map(s => s.lastTs))} : null
-  // Начало периода отчёта. «Всё время» отдаём нулём — соблюдение режима само
-  // урежет срок до горизонта хранения отметок и об этом скажет.
-  const periodDays = PERIODS.find((p) => p.key === period)?.days ?? null
-  const periodFrom = periodDays === null ? 0 : Date.now() - periodDays * DAY_MS
-
   return (
     <div className="stack">
       <div className="row no-print">
@@ -319,9 +313,12 @@ export function Report({
                 // Кнопкой, а не надписью: раньше отчёт требовал имя и не давал
                 // способа его вписать — идти надо было в настройки, к человеку,
                 // в поле имени. Человек отправлял врачу отчёт без имени.
-                <button type="button" className="btn btn--sm btn--danger no-print" onClick={onFixName}>
-                  Вписать имя
-                </button>
+                <>
+                  <span>Имя не указано </span>
+                  <button type="button" className="btn btn--sm btn--danger no-print" onClick={onFixName}>
+                    Вписать имя
+                  </button>
+                </>
               ) : (
                 patient
               )}
@@ -450,7 +447,9 @@ export function Report({
                   <span className="nowrap">±{десятичная(glucoseSummary.sd)}&nbsp;ммоль/л</span>
                 </Row>
                 <Row label="Замеры в цели">
-                  {Math.round(glucoseSummary.withinTarget * 100)}% замеров — с учётом момента замера: ниже{' '}
+                  {glucoseSummary.withinTarget === null ? 'Нет замеров с указанным моментом.' :
+                    Math.round(glucoseSummary.withinTarget * 100) + '% замеров с указанным моментом.'}{' '}
+                  Цель — ниже{' '}
                   {десятичная(glucoseTargets.fastingMax)} натощак и {десятичная(glucoseTargets.postMealMax)} через два
                   часа
                   после еды
@@ -460,7 +459,7 @@ export function Report({
                   {десятичная(glucoseTargets.low)} ммоль/л
                 </Row>
                 <Row label="Выше цели">
-                  {glucoseSummary.highCount} {plural(glucoseSummary.highCount, 'раз', 'раза', 'раз')}
+                  {glucoseSummary.withinTarget === null ? '—' : <>{glucoseSummary.highCount} {plural(glucoseSummary.highCount, 'раз', 'раза', 'раз')} среди замеров с указанным моментом</>}
                 </Row>
               </tbody>
             </table>
@@ -485,6 +484,7 @@ export function Report({
                 <tbody>
                   {GLUCOSE_ORDER.filter((context) => glucoseSummary.byContext[context]).map((context) => {
                     const stats = glucoseSummary.byContext[context]!
+                    const ceiling = glucoseCeiling(context, glucoseTargets)
                     return (
                       <tr key={context}>
                         <td className="wrap">{GLUCOSE_CONTEXT_LABELS[context]}</td>
@@ -493,8 +493,7 @@ export function Report({
                         <td>{десятичная(stats.min)} — {десятичная(stats.max)}</td>
                         <td>±{stats.sd.toFixed(1)}</td>
                         <td className="wrap">
-                          {classifyGlucose(stats.avg, context, glucoseTargets).label} при норме ниже{' '}
-                          {glucoseCeiling(context, glucoseTargets).toFixed(1)}
+                          {ceiling === null ? 'Без оценки по цели' : classifyGlucose(stats.avg, context, glucoseTargets).label}
                         </td>
                       </tr>
                     )
@@ -527,9 +526,9 @@ export function Report({
               {[...текущиеПрепараты]
                 .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
                 .map((item) => {
-                  const perDay = perDayOf(item, Date.now())
-                  const times = timesOf(item, Date.now())
-                  const amount = perTimeOf(item, Date.now())
+                  const perDay = perDayOf(item, now)
+                  const times = timesOf(item, now)
+                  const amount = perTimeOf(item, now)
                   const inn = item.inn && item.inn.toLowerCase() !== item.name.toLowerCase() ? item.inn : null
                   return (
                     <tr key={item.regimenId}>
@@ -546,12 +545,12 @@ export function Report({
                         {item.form && <div className="muted">{item.form.toLowerCase()}</div>}
                       </td>
                       <td>
-                        {times.length
+                        {stageOn(item, now)?.perTime === 0 ? 'Перерыв' : times.length
                           ? `${times.join(', ')} — по ${formatCount(amount)} ${doseUnit(item, amount)}${describeRhythm(item.rhythm) ? `, ${describeRhythm(item.rhythm)}` : ''}${MEAL_NOTE[item.meal ?? 'any']}`
                           : perDay !== null
                             ? `${formatCount(perDay)} ${packUnit(item)} в сутки`
                             : 'по потребности'}
-                        {item.note && <div className="muted">{item.note}</div>}
+                        {!family && item.note && <div className="muted">{item.note}</div>}
                       </td>
                     </tr>
                   )
@@ -580,16 +579,14 @@ export function Report({
             </thead>
             <tbody>
               {сданные.map(({ test, результат }) => (
-                <tr key={test.id}>
+                <tr key={JSON.stringify([test.id, результат.id])}>
                   <td>
                     {test.name}
                     {test.note && <div className="muted">{test.note}</div>}
                   </td>
                   <td>{formatDay(результат.day, Date.now())}</td>
                   <td>
-                    {результат.values.length > 0
-                      ? `${результат.values.join(', ')}${test.unit ? ' ' + test.unit : ''}`
-                      : '—'}
+                    {formatLabValues(test, результат) || '—'}
                     {результат.note && <div className="muted">{результат.note}</div>}
                   </td>
                 </tr>

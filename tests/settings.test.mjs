@@ -117,6 +117,14 @@ export function run() {
   const лц_сахар = setGlucoseTargets(лц_семья, 'p-w', { fastingMax: 6, postMealMax: 8, low: 4 })
   check('пороги сахара тоже двойной записью', лц_сахар.people[1].glucose.fastingMax === 6 && лц_сахар.glucoseFastingMax === 6)
   check('и чужие пороги закреплены прежними', лц_сахар.people[0].glucose.fastingMax === 7)
+  const inherited = { ...лц_семья, people: [{ id: 'p1', name: 'Я', glucose: { fastingMax: 7, postMealMax: 10, low: 3.9 } }] }
+  const single = { ...inherited, ...setGlucoseTargets(inherited, 'p1', { fastingMax: 6.5, postMealMax: 10, low: 3.9 }) }
+  check('единственный профиль со своими порогами меняется вместе с общими настройками',
+    single.glucoseFastingMax === 6.5 && glucoseTargetsOf(single.people[0], single).fastingMax === 6.5)
+  for (const [fastingMax, postMealMax, low] of [[5,8,5],[6,5,5],[4.9,8,5],[6,4.9,5],[7,10,NaN],[7,Infinity,4],[7,10,3.91]]) {
+    const patch = setGlucoseTargets(лц_семья, 'p-w', { fastingMax, postMealMax, low })
+    check(`противоречивые границы ${fastingMax}/${postMealMax}/${low} не меняют настройки`, !Object.keys(patch).length)
+  }
 
   // ── подписи строк корня ──────────────────────────────────────────────────
   check('экран называет тему и размер текста',

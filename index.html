@@ -27,6 +27,23 @@
         if (density === 'compact' || density === 'roomy') root.dataset.density = density
         var style = localStorage.getItem('interfaceStyle')
         if (['classic', 'modern', 'journal', 'rhythm', 'clear', 'orbit'].indexOf(style) >= 0 && style !== 'classic') root.dataset.interface = style
+        // Перезагрузка из настроек открывает стартовый экран. Chromium может
+        // вернуть на него прокрутку прежней страницы даже после pageshow.
+        // При возврате назад и при начале ввода позицией управляет навигация.
+        const navigationType = window.navigation?.activation?.navigationType ??
+          performance.getEntriesByType('navigation')[0]?.type
+        if (style === 'orbit' && history.scrollRestoration === 'auto' && navigationType === 'reload') {
+          history.scrollRestoration = 'manual'
+          let restoring = true
+          const release = () => {
+            if (!restoring) return
+            restoring = false
+            history.scrollRestoration = 'auto'
+            window.removeEventListener('click', release, true)
+          }
+          window.addEventListener('click', release, true)
+          window.addEventListener('pageshow', () => requestAnimationFrame(release), { once: true })
+        }
       } catch (e) {
         /* приватный режим может запретить хранилище — тогда остаётся системная тема */
       }

@@ -27,6 +27,14 @@ export function run() {
     { kind: 'bp', id: 'd2-3', ts: new Date(2026, 7, 9, 13, 0, 0).getTime(), sys: 145, dia: 95, bpm: 88, ihb: false, mov: false, user: 2, source: 'device' },
   ]
 
+  for (const context of ['', 'unknown', 'без еды?', 'constructor']) {
+    const raw = 'datetime,kind,mmol,context\n2026-08-15 12:00:00,glucose,6.1,' + context
+    check('CSV: неизвестный момент не подменяется целью до еды', parseCsv(raw).measurements[0]?.context === 'unknown')
+  }
+  for (const context of [undefined, 'unknown', 'до полуночи', 'constructor']) {
+    const raw = JSON.stringify({ measurements: [{ id: 'legacy', ts: 1, kind: 'glucose', mmol: 8, context }] })
+    check('JSON: неизвестный момент не подменяется целью до еды', parseJson(raw).measurements[0]?.context === 'unknown')
+  }
   const back = parseCsv(toCsv(sample))
   check('CSV: разобрались все строки', back.measurements.length === 3, `получено ${back.measurements.length}`)
   check('CSV: нечитаемых строк нет', back.skipped === 0)

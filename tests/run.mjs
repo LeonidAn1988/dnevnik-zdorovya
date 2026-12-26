@@ -66,6 +66,7 @@ const suites = [
   ['Исправления полного ревью', await import('./review-fixes.test.mjs')],
   ['Миграция хранилища с версии 1 на версию 2', await import('./migration.test.mjs')],
   ['Профиль глюкометра (пакеты по спецификации)', await import('./glucose-profile.test.mjs')],
+  ['Повторная выгрузка глюкометра в семье', await import('./glucose-import.test.mjs')],
   ['Сохранность дневника', await import('./backup.test.mjs')],
   ['Аптечка: остатки и сроки', await import('./medicines.test.mjs')],
   ['Память прибора', await import('./memory.test.mjs')],

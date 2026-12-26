@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { useFormDraft } from './useDraftState'
 import { FormDraftNotice } from './FormDraftNotice'
 import type { DoseStage, IntakeSlot, Medicine, Person, Regimen, Rhythm } from '../types'
@@ -46,6 +46,28 @@ const MEALS: { key: Regimen['meal']; title: string }[] = [
  * препарата.
  */
 type Presets = { time: string; title: string }[]
+
+// В хранилище нулевая доза означает перерыв. В черновике это отдельный
+// выбор, а текст дозы переживает очистку, смену вкладки и отмену перерыва.
+type StageDraft = { dose: string; break: boolean; days: string; unlimited: boolean; times?: string[] }
+
+function stageDraft(stage: DoseStage): StageDraft {
+  return { dose: stage.perTime === 0 ? '' : String(stage.perTime), break: stage.perTime === 0,
+    days: String(stage.days ?? ''), unlimited: stage.days === null, times: stage.times }
+}
+
+function doseNumber(raw: string): number {
+  return /^(?:\d+|\d*[.,]\d+)$/.test(raw.trim()) ? Number(raw.replace(',', '.')) : NaN
+}
+
+function stageRange(start: number, stages: DoseStage[], i: number): string {
+  if (!Number.isFinite(start)) return 'Укажите дату начала.'
+  if (stages.slice(0, i).some(s => !s.days || s.days < 0 || s.days > 365)) return 'Уточните срок предыдущего этапа.'
+  const from = addDays(new Date(start), stages.slice(0, i).reduce((n, s) => n + (s.days ?? 0), 0)).getTime()
+  const days = stages[i].days
+  if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) return 'Укажите число дней.'
+  return `${formatDay(from)} — ${days === null ? 'без срока' : formatDay(endsAfter(from, days))}`
+}
 
 function presetsOf(slots: IntakeSlot[]): Presets {
   return slots.map((slot) => ({ time: slot.time, title: slot.title }))
@@ -215,11 +237,38 @@ export function RegimenForm({
   const [cycleAnchor, setCycleAnchor] = draft.field<number | null>('cycleAnchor', null)
   const [mealMinutes, setMealMinutes] = draft.field('mealMinutes', String(initial?.mealMinutes ?? ''))
   const [meal, setMeal] = draft.field<Regimen['meal']>('meal', initial?.meal)
-  const [savedPlan, setPlan] = draft.field<DoseStage[]>('plan', initial?.plan ?? [])
-  const plan = scheduleMode === 'scheduled' ? savedPlan : []
-  const times = scheduleMode === 'scheduled' ? (plan.length ? savedTimes : withTypedTime(savedTimes, customTime)) : []
-  const submittedPlan = plan.map((stage, i) => stageCustomTimes[i]
-    ? { ...stage, times: withTypedTime(stage.times ?? times, stageCustomTimes[i]) } : stage)
+  const [savedPlan, setPlan] = draft.field<StageDraft[]>('plan', initial?.plan?.map(stageDraft) ?? [])
+  const stageDrafts = scheduleMode === 'scheduled' ? savedPlan : []
+  const times = scheduleMode === 'scheduled' ? (stageDrafts.length ? savedTimes : withTypedTime(savedTimes, customTime)) : []
+  const plan: DoseStage[] = stageDrafts.map((s, i) => ({
+    days: s.unlimited ? null : /^\d+$/.test(s.days) ? Number(s.days) : NaN,
+    perTime: s.break ? 0 : doseNumber(s.dose),
+    times: !s.break && stageCustomTimes[i] ? withTypedTime(s.times ?? times, stageCustomTimes[i]) : s.times,
+  }))
+  const editStage = (i: number, patch: Partial<StageDraft>) => {
+    setError(null)
+    setPlan(stageDrafts.map((s, j) => i === j ? { ...s, ...patch } : s))
+  }
+  const stageProblem = plan.map((s, i) => {
+    if (!stageDrafts[i].break && (!Number.isFinite(s.perTime) || s.perTime <= 0 || s.perTime > 999))
+      return { field: 'dose', message: 'Укажите положительную дозу до 999 или выберите «Перерыв».' }
+    // Старую бессрочную паузу можно оставить. Для новой нужны обе даты.
+    const oldPause = initial?.plan?.[i]?.perTime === 0 && initial.plan[i].days === null
+    if (s.days === null ? i !== plan.length - 1 || (stageDrafts[i].break && !oldPause)
+      : !Number.isInteger(s.days) || s.days < 1 || s.days > 365)
+      return { field: 'days', message: 'Укажите от 1 до 365 дней. Только последний этап приёма может быть без срока.' }
+    if (!stageDrafts[i].break && !normalizeTimes(s.times ?? times).length)
+      return { field: 'time', message: 'Выберите время приёма.' }
+  })
+  const invalidStage = stageProblem.findIndex(Boolean)
+  const stageId = useId()
+  const stageHint = (i: number, field: 'days' | 'dose') => {
+    const invalid = stageProblem[i]?.field === field
+    return {
+      'aria-invalid': invalid || undefined,
+      'aria-describedby': `${stageId}-stage-${i}` + (invalid ? ` ${stageId}-error-${i}` : ''),
+    }
+  }
   const stages = useRef<HTMLDetailsElement>(null)
   const stageToFocus = useRef<number | null>(null)
   useLayoutEffect(() => {
@@ -227,7 +276,7 @@ export function RegimenForm({
     stageToFocus.current = null
     if (index === null || !stages.current) return
     const field = stages.current.querySelector<HTMLElement>(
-      index < 0 ? 'summary' : `[data-stage-dose="${index}"]`,
+      index < 0 ? 'summary' : `[data-stage-dose="${index}"], [data-stage-days="${index}"]`,
     )
     if (field) {
       field.focus({ preventScroll: true })
@@ -310,7 +359,7 @@ export function RegimenForm({
     times: times.length ? times : undefined,
     perTime: times.length ? Number(perTime.replace(',', '.')) || 1 : undefined,
     rhythm: times.length || plan.length ? normalizeRhythm(rawRhythm) : undefined,
-    plan: plan.length ? submittedPlan : undefined,
+    plan: plan.length ? plan : undefined,
     meal: times.length || plan.length ? meal : undefined,
     mealMinutes: meal === 'before' || meal === 'after' ? Number(mealMinutes) || undefined : undefined,
   }
@@ -323,9 +372,9 @@ export function RegimenForm({
   const start = period ? new Date(effectiveDay + 'T00:00:00').getTime() : fromDate
   // При неизменном ритме действующего назначения сохраняем его фазу.
   const rhythm = rhythmAtStart(nextSchedule.rhythm, cycleAnchor ?? (regimen && period ? start : initialStart), start)
-  const finalEnd = plan.length ? courseEndDay({ plan, planFrom: start }) ?? undefined : endsAt ?? undefined
+  const finalEnd = plan.length && invalidStage < 0 ? courseEndDay({ plan, planFrom: start }) ?? undefined : endsAt ?? undefined
   const proposed: Regimen = { ...nextSchedule, startedAt: start, planFrom: start, rhythm, endsAt: finalEnd }
-  const days = Number.isFinite(start) && scheduleMode === 'scheduled' && !окончен &&
+  const days = invalidStage < 0 && Number.isFinite(start) && scheduleMode === 'scheduled' && !окончен &&
     (rhythm || period || plan.length) && (times.length || plan.length) ? previewDays(proposed, сегодня) : null
   const upcoming = days ? previewText(days) : undefined
 
@@ -353,8 +402,19 @@ export function RegimenForm({
       setError('Укажите положительную дозу за один приём.')
       return
     }
-    if (submittedPlan.some((s, i) => !Number.isFinite(s.perTime) || s.perTime < 0 || (s.days === null ? i !== plan.length - 1 : !Number.isInteger(s.days) || s.days <= 0) || !normalizeTimes(s.times ?? times).length)) {
-      setError('У каждого этапа выберите время и целое число дней. Без срока может быть только последний этап.')
+    if (invalidStage >= 0) {
+      const problem = stageProblem[invalidStage]!
+      setError(`Этап ${invalidStage + 1}. ${problem.message}`)
+      if (stages.current) {
+        stages.current.open = true
+        const field = stages.current.querySelector<HTMLElement>(problem.field === 'time'
+          ? `[data-stage-time="${invalidStage}"] button` : `[data-stage-${problem.field}="${invalidStage}"]`)
+        if (field) { field.focus({ preventScroll: true }); revealEditorField(field) }
+      }
+      return
+    }
+    if (plan.length && !plan.some(s => s.perTime > 0)) {
+      setError('Добавьте хотя бы один этап с приёмом препарата.')
       return
     }
     if (!Number.isFinite(fromDate) || ((meal === 'before' || meal === 'after') && mealMinutes.trim() && (!Number.isInteger(Number(mealMinutes)) || Number(mealMinutes) <= 0 || Number(mealMinutes) > 1440))) {
@@ -436,7 +496,12 @@ export function RegimenForm({
     <dl className="course-review__facts">
       <div><dt>Кто принимает</dt><dd>{владелец ? distinctName(people, владелец) : 'Профиль недоступен'}</dd></div>
       <div><dt>Препарат</dt><dd>{коробка.name} {коробка.dose}</dd></div>
-      <div><dt>Когда и сколько</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности. Плановых напоминаний не будет.' : plan.length ? submittedPlan.map((stage, index) => `Этап ${index + 1}: ${stage.days === null ? 'без срока' : stage.days + ' ' + plural(stage.days, 'день', 'дня', 'дней')}, ${stage.times?.join(', ') || times.join(', ')}, по ${stage.perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, stage.perTime)}`).join('; ') : `${times.join(', ')} · по ${perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, Number(perTime.replace(',', '.')))}`}</dd></div>
+      <div><dt>Когда и сколько</dt><dd>{scheduleMode === 'as-needed'
+        ? 'По потребности. Плановых напоминаний не будет.'
+        : plan.length ? plan.map((stage, index) => <div key={index}>
+          Этап {index + 1} · {stageRange(start, plan, index)} · {stage.perTime === 0 ? 'Перерыв'
+            : `${(stage.times ?? times).join(', ')}, по ${String(stage.perTime).replace('.', ',')} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, stage.perTime)}`}
+        </div>) : `${times.join(', ')} · по ${perTime} ${doseUnit({ ...коробка, doseUnit: selectedUnit }, Number(perTime.replace(',', '.')))}`}</dd></div>
       <div><dt>Дни приёма</dt><dd>{scheduleMode === 'as-needed' ? 'По потребности' : describeRhythm(rhythm) || 'Каждый день'}{upcoming ? `. ${upcoming}` : ''}</dd></div>
       <div><dt>Учёт остатка</dt><dd>{scheduleMode === 'as-needed' ? perDay.trim() ? `Примерный расход: ${perDay} ${UNIT_LABELS[selectedUnit]} в день` : 'Без расчётного ежедневного расхода' : autoDeduct ? 'Автоматическое списание по расписанию; оно не подтверждает приём' : 'Подтверждайте приём отметкой «Принял»; между отметками остаток рассчитывается по расписанию'}</dd></div>
       {scheduleMode === 'scheduled' && <div><dt>Относительно еды</dt><dd>{MEALS.find(m => m.key === meal)?.title || 'Независимо от еды'}{mealMinutes && (meal === 'before' || meal === 'after') ? ` · ${mealMinutes} мин` : ''}</dd></div>}
@@ -704,65 +769,54 @@ export function RegimenForm({
             {plan.length === 0 ? (
               <div className="muted">Например: 14 дней два раза в день, затем 30 дней один раз в день.</div>
             ) : (
-              plan.map((этап, i) => (
+              stageDrafts.map((этап, i) => (
                 <div className="card stack" key={i}>
-                  <strong>Этап {i + 1}</strong>
-                  <Field label={`Этап ${i + 1}: ${единицы.doseLabel.toLowerCase()}`}>
+                  <strong id={`${stageId}-stage-${i}`}>Этап {i + 1}</strong>
+                  <div className="chips" role="group" aria-label={`Этап ${i + 1}, вид`}>
+                    <button type="button" className="chip" aria-pressed={!этап.break} onClick={() => editStage(i, { break: false })}>Приём</button>
+                    <button type="button" className="chip" aria-pressed={этап.break} onClick={() => editStage(i, { break: true, unlimited: false })}>Перерыв</button>
+                  </div>
+                  {!этап.break && <Field label={`Этап ${i + 1}: ${единицы.doseLabel.toLowerCase()}`}>
                     <input
                       data-stage-dose={i}
+                      {...stageHint(i, 'dose')}
                       onKeyDown={event => {
                         if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
                         event.preventDefault()
                         stages.current?.querySelector<HTMLInputElement>(`[data-stage-days="${i}"]`)?.focus()
                       }}
-                      type="number"
+                      type="text"
                       inputMode="decimal"
-                      step="0.5"
-                      min="0"
-                      max="999"
-                      value={String(этап.perTime)}
-                      onChange={(e) =>
-                        setPlan(plan.map((x, j) => (j === i ? { ...x, perTime: Number(e.target.value) || 0 } : x)))
-                      }
+                      value={этап.dose}
+                      onChange={e => editStage(i, { dose: e.target.value })}
                     />
+                  </Field>}
+                  <Field label="дней">
+                    <input data-stage-days={i} {...stageHint(i, 'days')} inputMode="numeric" disabled={этап.unlimited && i === plan.length - 1 && !этап.break}
+                      value={этап.unlimited ? '' : этап.days} placeholder={этап.unlimited ? 'без срока' : undefined}
+                      onChange={e => editStage(i, { days: e.target.value, unlimited: false })} />
                   </Field>
-                  <Field label={этап.days === null ? 'дальше так же' : 'дней'}>
-                    <input
-                      data-stage-days={i}
-                      type="number"
-                      inputMode="numeric"
-                      min="1"
-                      max="365"
-                      // Пустое поле у последнего этапа значит «дальше так же»:
-                      // схема наращивания заканчивается поддерживающей дозой.
-                      value={этап.days === null ? '' : String(этап.days)}
-                      placeholder="без конца"
-                      onChange={(e) =>
-                        setPlan(
-                          plan.map((x, j) =>
-                            j === i ? { ...x, days: e.target.value === '' ? null : Number(e.target.value) || 1 } : x,
-                          ),
-                        )
-                      }
-                    />
-                  </Field>
-                  <div>
+                  {!этап.break && (i === plan.length - 1 || этап.unlimited) && <label className="badge">
+                    <input type="checkbox" checked={этап.unlimited} onChange={e => editStage(i, { unlimited: e.target.checked })} />
+                    Без срока
+                  </label>}
+                  {!этап.break && <div data-stage-time={i}>
                     <div className="tile__label">Время приёма на этом этапе</div>
                     <TimePicker
                       times={этап.times ?? times}
                       presets={presetsOf(intakeSlots)}
-                      onChange={next => setPlan(plan.map((s, j) => i === j ? { ...s, times: next } : s))}
+                      onChange={next => editStage(i, { times: next })}
                       custom={stageCustomTimes[i] ?? ''}
                       onCustomChange={next => setStageCustomTimes(previous =>
                         Array.from({ length: Math.max(plan.length, previous.length) }, (_, j) => i === j ? next : previous[j] ?? ''))}
                       stage
                     />
-                    <p className="muted">{(этап.times ?? times).length} приём(а) в день · по {этап.perTime} {единицы.dose[2]}</p>
-                    <p className="muted">{Number.isFinite(start) ? <>{formatDay(endsAfter(start, plan.slice(0,i).reduce((n,s) => n + (s.days ?? 0),0)+1))} — {этап.days === null ? 'без срока' : formatDay(endsAfter(start, plan.slice(0,i+1).reduce((n,s) => n + (s.days ?? 0),0)))}</> : 'Укажите дату начала.'}</p>
-                  </div>
+                  </div>}
+                  <p className="muted">{этап.break && 'Без приёмов · '}{stageRange(start, plan, i)}</p>
+                  {stageProblem[i] && <p id={`${stageId}-error-${i}`} className="pill__alert pill__alert--critical">{stageProblem[i]!.message}</p>}
                   <button type="button" className="btn btn--sm" onClick={() => {
                     stageToFocus.current = Math.min(i, plan.length - 2)
-                    setPlan(plan.filter((_, j) => j !== i))
+                    setPlan(stageDrafts.filter((_, j) => j !== i))
                     setStageCustomTimes(previous => previous.filter((_, j) => j !== i))
                   }}>
                     Убрать
@@ -777,7 +831,9 @@ export function RegimenForm({
                 onClick={() => {
                   if (!plan.length && customTime) { setTimes(times); setCustomTime('') }
                   stageToFocus.current = plan.length
-                  setPlan([...plan, { perTime: plan.length ? plan[plan.length - 1].perTime : Number(perTime.replace(',', '.')) || 1, times: [...(plan.at(-1)?.times ?? times)], days: 7 }])
+                  const previous = [...stageDrafts].reverse().find(s => !s.break)
+                  setPlan([...stageDrafts, { dose: previous?.dose ?? perTime, break: false, days: '7',
+                    unlimited: false, times: [...(previous ? plan[stageDrafts.indexOf(previous)].times ?? times : times)] }])
                 }}
               >
                 Добавить этап
@@ -785,7 +841,7 @@ export function RegimenForm({
             </div>
             {plan.length > 0 && (
               <div className="muted">
-                {plan[plan.length - 1].days === null
+                {stageDrafts.at(-1)?.break ? 'Во время перерыва приёмов и списаний нет.' : plan[plan.length - 1].days === null
                   ? 'Последний этап без срока — приём продолжается с этой дозой.'
                   : 'У последнего этапа указан срок: когда он выйдет, приём закончится.'}
               </div>

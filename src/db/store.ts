@@ -6,7 +6,7 @@
  * `src/platform/`, поэтому этот файл переезжает на нативные платформы без правок.
  */
 
-import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, Tombstone } from '../types'
+import type { LabPhoto, LabTest, Measurement, MeasurementImportStats, Medicine, Regimen, Settings, Tombstone } from '../types'
 import { firstPerson, ProfileChangedError } from '../logic/people'
 import type { IntakeWrite, RegimenWrite } from '../logic/regimen'
 import { platform, type LabDeletion, type ProfileMerge } from '../platform/ports'
@@ -78,8 +78,8 @@ export function putMeasurements(items: Measurement[], stamp = true, requireWrite
  * времени, и переписать её сегодняшним числом значит сделать старую копию
  * свежее местных правок.
  */
-export function addNewMeasurements(items: Measurement[], stamp = true): Promise<Measurement[]> {
-  return platform().storage.addNewMeasurements(items, stamp)
+export function addNewMeasurements(items: Measurement[], stamp = true, stats?: MeasurementImportStats): Promise<Measurement[]> {
+  return platform().storage.addNewMeasurements(items, stamp, stats)
 }
 
 export function deleteMeasurement(id: string, expected?: Measurement, owner?: string): Promise<void> {

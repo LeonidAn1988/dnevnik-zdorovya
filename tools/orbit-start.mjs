@@ -110,8 +110,37 @@ async function switchStart(page, mask, hit) {
   await today(page, mask, false)
   await hit(button(await display(page, hit), 'Сегодня'))
   await saved(page, 'overview', 'orbit', mask)
-  await page.reload()
+  if (mask === 4 && page.viewportSize().width === 390) await reloadWithPendingImage(page)
+  else await page.reload()
   await today(page, mask)
+}
+
+// Если круг отрисуется до load, Chromium ещё может перенести на него
+// прокрутку из настроек. Удерживаем ресурс до появления круга без таймеров.
+async function reloadWithPendingImage(page) {
+  const offset = await page.evaluate(() => { scrollTo(0, 350); return scrollY })
+  assert.ok(offset > 100, 'Настройки прокручены перед перезагрузкой')
+  const url = new URL('orbit-reload-test.png', page.url()).href
+  let release
+  const ready = new Promise(resolve => { release = resolve })
+  await page.route(url, async route => {
+    await ready
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') })
+  })
+  await page.addInitScript(src => document.addEventListener('DOMContentLoaded', () => {
+    const img = new Image()
+    img.hidden = true
+    img.src = src
+    document.body.append(img)
+  }), url)
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.locator('.day-dial').waitFor()
+    assert.equal(await page.evaluate(() => document.readyState), 'interactive')
+  } finally { release() }
+  await page.waitForLoadState('load')
+  await page.waitForFunction(() => history.scrollRestoration === 'auto')
+  assert.equal(await page.evaluate(() => scrollY), 0, 'Прокрутка настроек не переходит на «Сегодня»')
 }
 
 async function exercise(browser, { width, height, theme, touch }, mask, quick = false) {

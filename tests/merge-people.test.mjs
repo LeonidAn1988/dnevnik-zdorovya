@@ -8,7 +8,7 @@
  * прибора, личные настройки и цепочки из нескольких объединений.
  */
 import {
-  mergePeople, readingOwnerId, collapsePersonal, redirectPerson, mergeDiary, mergeRestoredSettings,
+  mergePeople, confirmedReadingOwner, readingOwnerId, collapsePersonal, redirectPerson, mergeDiary, mergeRestoredSettings,
   namesakesOf, nameTakenBy, familyUnset, shouldAskWhose, tallyOf, distinctName, describeTally,
 } from './build/api.mjs'
 
@@ -216,6 +216,9 @@ export function run() {
       activePerson: 'я1',
     }
     const безПометки = [измерение({ id: 'т1', ts: 1, user: 1 }), измерение({ id: 'т2', ts: 2, user: 1 })]
+    check('личный отчёт не выбирает одного из троих по общей кнопке', confirmedReadingOwner(трое.people, безПометки[0]) === null)
+    check('явный владелец подтверждён даже при общей кнопке', confirmedReadingOwner(трое.people, { person: 'я2', user: 1 }) === 'я2')
+    check('нулевая кнопка и исчезнувший владелец не подтверждают запись', confirmedReadingOwner(трое.people, { user: 0 }) === null && confirmedReadingOwner(трое.people, { person: 'удалён', user: 1 }) === null)
     check('владелец записи без пометки — первый с этой кнопкой', readingOwnerId(трое.people, безПометки[0]) === 'я1')
     check('пометка на несуществующего человека владельца не даёт', readingOwnerId(трое.people, { person: 'нет', user: 1 }) === null)
 

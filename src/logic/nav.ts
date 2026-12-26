@@ -24,8 +24,8 @@ export type Node =
   | { kind: 'tab'; tab: string; fromToday?: boolean }
   /** Подэкран настроек: экран, люди, нормы, напоминания, копия, о приложении. */
   | { kind: 'sub'; sub: string }
-  /** Человек внутри «Людей». */
-  | { kind: 'person'; id: string }
+  /** null открывает локальный черновик, у которого ещё нет профиля. */
+  | { kind: 'person'; id: string | null }
   /**
    * Карточка препарата в аптечке.
    *

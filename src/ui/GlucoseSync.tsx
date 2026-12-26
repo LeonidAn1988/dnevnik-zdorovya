@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import type { GlucoseReading } from '../types'
-import { deviceMeasurementId } from '../db/store'
+import { useEffect, useRef, useState } from 'react'
+import type { GlucoseReading, MeasurementImportStats } from '../types'
+import { glucoseMeterIds } from '../ble/glucose'
 import { downloadGlucoseRecords, isCancellation, pickGlucoseMeter, type GlucoseRecord } from '../ble/session'
 import type { LogLevel } from '../ble/protocol'
 import { Banner, Reveal } from './bits'
@@ -17,7 +17,7 @@ export function GlucoseSync({
   person,
   deviceUser,
 }: {
-  onImport: (readings: GlucoseReading[]) => Promise<number>
+  onImport: (readings: GlucoseReading[], stats: MeasurementImportStats) => Promise<number>
   log: (level: LogLevel, message: string) => void
   /**
    * Кому записывать. У глюкометра нет двух кнопок, как у тонометра, поэтому
@@ -30,21 +30,28 @@ export function GlucoseSync({
 }) {
   const [busy, setBusy] = useState(false)
   const [count, setCount] = useState(0)
-  const [outcome, setOutcome] = useState<{ total: number; added: number; skipped: number } | null>(null)
+  const [outcome, setOutcome] = useState<{
+    total: number; added: number; skipped: number; repeated: number; ambiguousDeletions: number
+  } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // A → Б → A и уход с экрана во время загрузки отменяют старую попытку.
+  const generation = useRef(0)
+  useEffect(() => {
+    setOutcome(null)
+    setError(null)
+    return () => { generation.current++ }
+  }, [person])
 
-  function toReading(record: GlucoseRecord, deviceId: string): GlucoseReading | null {
+  function toReading(record: GlucoseRecord, deviceId: string, id: string): GlucoseReading | null {
     // Запись без значения прибору не запрещена, но в дневнике ей не место.
     if (record.mmol === null) return null
     const ts = record.date.getTime()
     return {
       kind: 'glucose',
-      id: deviceMeasurementId('glucose', deviceUser ?? 1, ts),
+      id,
       ts,
       mmol: record.mmol,
-      // Прибор сообщает момент замера не всегда; без него ставим «до еды» —
-      // норма там строже, и человек скорее поправит, чем не заметит.
-      context: record.context ?? 'before-meal',
+      context: record.context ?? 'unknown',
       user: deviceUser ?? 1,
       ...(person ? { person } : {}),
       device: deviceId,
@@ -53,16 +60,24 @@ export function GlucoseSync({
   }
 
   async function download() {
+    const started = generation.current
     setBusy(true)
     setError(null)
     setOutcome(null)
     setCount(0)
     try {
+      if (!person) throw new Error('Выберите профиль и повторите выгрузку с глюкометра.')
       const meter = await pickGlucoseMeter()
       const { records } = await downloadGlucoseRecords(meter, log, setCount)
-      const readings = records.map((record) => toReading(record, meter.id)).filter((r): r is GlucoseReading => r !== null)
-      const added = await onImport(readings)
-      setOutcome({ total: records.length, added, skipped: records.length - readings.length })
+      const recordId = await glucoseMeterIds(meter.id)
+      if (started !== generation.current) throw new Error('Профиль изменился. Выберите нужный дневник и повторите выгрузку.')
+      const readings = records.map((record) => toReading(record, meter.id, recordId(record))).filter((r): r is GlucoseReading => r !== null)
+      const stats = { ambiguousDeletions: 0 }
+      const added = await onImport(readings, stats)
+      if (started === generation.current) setOutcome({
+        total: records.length, added, skipped: records.length - readings.length,
+        repeated: readings.length - added - stats.ambiguousDeletions, ...stats,
+      })
     } catch (caught) {
       if (!isCancellation(caught)) {
         const message = caught instanceof Error ? caught.message : String(caught)
@@ -100,16 +115,21 @@ export function GlucoseSync({
       <Reveal open={outcome !== null}>
         <div style={{ paddingTop: 'var(--space-4)' }} role="status">
           {outcome && (
-            <Banner tone={outcome.added > 0 ? 'good' : 'info'}>
+            <Banner tone={outcome.ambiguousDeletions ? 'warning' : outcome.added > 0 ? 'good' : 'info'}>
               <b>
                 {outcome.added > 0
                   ? `Добавлено новых замеров: ${outcome.added}`
-                  : 'Новых замеров нет — всё уже в дневнике'}
+                  : 'Новые замеры не добавлены'}
               </b>
               <div style={{ marginTop: 4 }}>
                 Прочитано из памяти прибора: {outcome.total}.
+                {outcome.repeated > 0 && <> Совпадений с сохранёнными или удалёнными замерами: {outcome.repeated}.</>}
                 {outcome.skipped > 0 && <> Пропущено записей без значения: {outcome.skipped}.</>}
               </div>
+              {outcome.ambiguousDeletions > 0 && <div>
+                Пропущено из-за совпадения времени с давним удалением: {outcome.ambiguousDeletions}.
+                Прибор и владелец удалённого замера неизвестны. Сверьте историю с глюкометром.
+              </div>}
             </Banner>
           )}
         </div>

@@ -46,7 +46,7 @@ function escapeText(value: string): string {
     .replace(/\\/g, '\\\\')
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')
-    .replace(/\r?\n/g, '\\n')
+    .replace(/\r\n?|\n/g, '\\n')
 }
 
 /**
@@ -96,11 +96,11 @@ export function doseTitle(medicine: Dosing, day?: number): string {
   return [medicine.name, medicine.dose].filter(Boolean).join(' ') + (сколько ? ` — ${сколько}` : '')
 }
 
-function doseDetails(medicine: Dosing): string {
+function doseDetails(medicine: Dosing, includeNotes: boolean): string {
   return [
     medicine.inn && medicine.inn.toLowerCase() !== medicine.name.toLowerCase() ? medicine.inn : '',
     medicine.meal ? MEAL_LABEL[medicine.meal] : '',
-    medicine.note ?? '',
+    includeNotes ? medicine.note : '',
   ]
     .filter(Boolean)
     .join(' · ')
@@ -168,90 +168,95 @@ function firstIntake(rhythm: Rhythm | undefined, at: number): number {
 export interface CalendarOptions {
   /** За сколько минут до приёма звонить будильнику. Ноль — ровно в срок. */
   alarmBefore?: number
+  /** У общей упаковки примечание может касаться другого человека. */
+  includeNotes?: boolean
+  /** Если заданы подписи, события без явного адресата не экспортируются. */
+  labels?: ReadonlyMap<string, string>
 }
 
-/**
- * Собирает файл расписания. Одно событие на каждое время приёма каждого
- * препарата, повтор ежедневный, будильник внутри события.
- */
+interface CalendarEvent {
+  medicine: Dosing
+  start: number
+  time: string
+  until: number | null
+  day?: number
+}
+
+/** Один расчёт для счётчика, предварительного просмотра и самого файла. */
+export function calendarEvents(items: Dosing[], now: number): CalendarEvent[] {
+  const events: CalendarEvent[] = []
+  for (const medicine of items) {
+    if (regimenFinished(medicine, now, stageOn(medicine, now))) continue
+    if (medicine.plan?.length) {
+      for (let i = 0; i < RDATE_DAYS; i++) {
+        const day = addDays(new Date(now), i).getTime()
+        for (const { time } of dosesOn(medicine, day, now)) {
+          const start = plannedAt(day, time)
+          if (start > now) events.push({ medicine, start, time, day, until: null })
+        }
+      }
+      continue
+    }
+    const end = courseEndDay(medicine)
+    const until = end === null ? null : Math.min(
+      addDays(new Date(end), 1).getTime() - 1,
+      medicine.stoppedAt === undefined ? Infinity : medicine.stoppedAt - 1,
+    )
+    for (const time of normalizeTimes(medicine.times ?? [])) {
+      // Полночь первого дня курса входит в расписание, прошедшие часы — нет.
+      const after = Math.max(now, trackedSince(medicine, now) - 1)
+      const start = firstIntake(medicine.rhythm, firstOccurrence(time, after))
+      if (until === null || start <= until) events.push({ medicine, start, time, until })
+    }
+  }
+  return events
+}
+
 export function buildCalendar(items: Dosing[], now: number, options: CalendarOptions = {}): string {
-  const alarm = options.alarmBefore ?? 0
-  const lines: string[] = [
+  return renderCalendar(calendarEvents(items, now), now, options)
+}
+
+export function renderCalendar(events: CalendarEvent[], now: number, options: CalendarOptions = {}): string {
+  const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Дневник здоровья//Аптечка//RU',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
   ]
-
-  for (const medicine of items) {
-    if (regimenFinished(medicine, now, stageOn(medicine, now))) continue
-    if (medicine.plan?.length) {
-      for (let i=0; i<RDATE_DAYS; i++) {
-        const day = addDays(new Date(now), i).getTime()
-        for (const slot of dosesOn(medicine, day, now)) {
-          const at = plannedAt(day, slot.time)
-          if (at <= now) continue
-          lines.push('BEGIN:VEVENT', `UID:${medicine.regimenId}-${day}-${slot.time.replace(':','')}@omron-bp.local`, `DTSTAMP:${stampUtc(now)}`, `DTSTART:${stampLocal(at)}`, 'DURATION:PT15M', `SUMMARY:${escapeText(doseTitle(medicine,day))}`)
-          const details = doseDetails(medicine)
-          if (details) lines.push(`DESCRIPTION:${escapeText(details)}`)
-          lines.push('BEGIN:VALARM','ACTION:DISPLAY',`TRIGGER:-PT${alarm}M`,`DESCRIPTION:${escapeText(doseTitle(medicine,day))}`,'END:VALARM','END:VEVENT')
-        }
-      }
-      continue
-    }
-    const times = normalizeTimes(medicine.times ?? [])
-    const end = courseEndDay(medicine)
-    const until = end === null ? null : Math.min(
-      addDays(new Date(end), 1).getTime() - 1,
-      medicine.stoppedAt === undefined ? Infinity : medicine.stoppedAt - 1,
+  for (const { medicine, time, start, day, until } of events) {
+    const label = options.labels?.get(medicine.person)?.trim()
+    if (options.labels && !label) continue
+    const title = escapeText((label ? label + ' · ' : '') + doseTitle(medicine, day))
+    const details = doseDetails(medicine, options.includeNotes ?? true)
+    const rules = day !== undefined ? [] : repeatRules(medicine.rhythm, start, until).map(rule =>
+      until !== null && rule.startsWith('RRULE:') ? `${rule};UNTIL=${stampLocal(until)}` : rule,
     )
-    for (const time of times) {
-      // Первое событие — ближайший приёмный день, а не просто завтра: иначе
-      // «через день» начался бы не с той половины и всё расписание уехало бы.
-      const start = firstIntake(medicine.rhythm, firstOccurrence(time, Math.max(now, trackedSince(medicine, now))))
-      if (until !== null && start > until) continue
-      const details = doseDetails(medicine)
-      lines.push(
-        'BEGIN:VEVENT',
-        // Идентификатор устойчивый: повторная выгрузка обновит событие, а не
-        // заведёт второе рядом. Домен латиницей: спецификация ждёт здесь адрес
-        // почтового вида, и на кириллице часть календарей спотыкается.
-        `UID:${medicine.regimenId}-${time.replace(':', '')}@omron-bp.local`,
-        `DTSTAMP:${stampUtc(now)}`,
-        `DTSTART:${stampLocal(start)}`,
-        'DURATION:PT15M',
-        ...repeatRules(medicine.rhythm, start, until).map(rule => {
-          if (until === null || !rule.startsWith('RRULE:')) return rule
-          // UNTIL has the same floating local-time form as DTSTART (RFC 5545).
-          return `${rule};UNTIL=${stampLocal(until)}`
-        }),
-        `SUMMARY:${escapeText(doseTitle(medicine))}`,
-      )
-      if (details) lines.push(`DESCRIPTION:${escapeText(details)}`)
-      lines.push(
-        'BEGIN:VALARM',
-        'ACTION:DISPLAY',
-        `TRIGGER:-PT${alarm}M`,
-        `DESCRIPTION:${escapeText(doseTitle(medicine))}`,
-        'END:VALARM',
-        'END:VEVENT',
-      )
-    }
+    // Устойчивый UID курса сохраняется при повторной выгрузке с другой подписью.
+    const id = escapeText(medicine.regimenId) + (day === undefined ? '' : '-' + day)
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${id}-${time.replace(':', '')}@omron-bp.local`,
+      `DTSTAMP:${stampUtc(now)}`,
+      `DTSTART:${stampLocal(start)}`,
+      'DURATION:PT15M',
+      ...rules,
+      `SUMMARY:${title}`,
+    )
+    if (details) lines.push(`DESCRIPTION:${escapeText(details)}`)
+    lines.push(
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      `TRIGGER:-PT${options.alarmBefore ?? 0}M`,
+      `DESCRIPTION:${title}`,
+      'END:VALARM',
+      'END:VEVENT',
+    )
   }
-
   lines.push('END:VCALENDAR')
-  // Перевод строки в iCalendar — именно CRLF, часть календарей иначе не читает.
   return lines.map(foldLine).join('\r\n') + '\r\n'
 }
 
-/** Сколько событий уедет в календарь — показываем до выгрузки, чтобы не было сюрприза. */
 export function countCalendarEvents(items: Dosing[], now = Date.now()): number {
-  return items.reduce((sum,m) => {
-    if (regimenFinished(m,now,stageOn(m,now))) return sum
-    if (!m.plan?.length) return sum + normalizeTimes(m.times ?? []).length
-    let count=0
-    for (let i=0;i<RDATE_DAYS;i++) { const day=addDays(new Date(now),i).getTime(); count += dosesOn(m,day,now).filter(s => plannedAt(day,s.time)>now).length }
-    return sum+count
-  },0)
+  return calendarEvents(items, now).length
 }

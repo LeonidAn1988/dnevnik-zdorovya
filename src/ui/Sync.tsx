@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { BpReading, GlucoseReading, Person } from '../types'
+import type { BpReading, GlucoseReading, MeasurementImportStats, Person } from '../types'
 import { readingId } from '../db/store'
 import { DEFAULT_PAIRING_KEY } from '../ble/protocol'
 import {
@@ -121,7 +121,7 @@ export function Sync({
   /** Правка ключа доступа к прибору: живёт здесь, а не в настройках. */
   onPairingKey: (next: string) => void
   onImport: (readings: BpReading[]) => Promise<number>
-  onImportGlucose: (readings: GlucoseReading[]) => Promise<number>
+  onImportGlucose: (readings: GlucoseReading[], stats: MeasurementImportStats) => Promise<number>
   onGoManual: () => void
   showGlucose: boolean
 }) {

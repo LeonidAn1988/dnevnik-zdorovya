@@ -44,13 +44,15 @@ export function Entry({
   const [busy, setBusy] = useDraftState(`bp:${draftKey}:busy`, false)
   /** Что именно записали — для подтверждения, которое человек может сверить. */
   const [submitted, setSaved] = useState<BpReading | null>(null)
-  const saved = submitted && readings ? readings.find(item => item.id === submitted.id) : submitted
+  const current = submitted && readings ? readings.find(item => item.id === submitted.id) : submitted
+  const saved = current ?? submitted
 
   const coarse = useCoarsePointer()
   const sysRef = useRef<{ focus(): void }>(null)
   const diaRef = useRef<{ focus(): void }>(null)
   const empty = !sys.trim() && !dia.trim() && !bpm.trim()
   const enterValue = (set: React.Dispatch<React.SetStateAction<string>>, value: React.SetStateAction<string>) => {
+    setError(null)
     if (submitted) setSaved(null)
     if (empty && !editingWhen) setWhen(toLocalInput(new Date()))
     set(value)
@@ -150,7 +152,7 @@ export function Entry({
   </div>
 
   return <>
-    {saved && <ReadingReceipt key={saved.id} owner={owner} reading={saved} onCorrect={onCorrect} tone="good">
+    {saved && <ReadingReceipt key={saved.id} missing={!current} owner={owner} reading={saved} onCorrect={onCorrect} tone="good">
       <b>Записано: {saved.sys}/{saved.dia} мм рт. ст.{saved.bpm !== null && <>, пульс {saved.bpm}</>}</b>
     </ReadingReceipt>}
     <form className={orbit ? 'orbit-entry' : 'card'} data-measure-entry="bp" onSubmit={submit} data-tour="bp-entry">
@@ -195,7 +197,7 @@ export function Entry({
           <div className="field" style={{ marginTop: 'var(--space-3)' }}>
             <span id={whenLabelId}>Когда</span>
             {editingWhen ? (
-              <input type="datetime-local" aria-labelledby={whenLabelId} value={when} autoFocus onChange={(e) => setWhen(e.target.value)} />
+              <input type="datetime-local" aria-labelledby={whenLabelId} value={when} autoFocus onChange={(e) => { setWhen(e.target.value); setError(null) }} />
             ) : (
               <button type="button" className="btn" onClick={() => { if (empty) setWhen(toLocalInput(new Date())); setEditingWhen(true) }}>
                 {empty ? 'Сейчас' : describeWhen(when)}

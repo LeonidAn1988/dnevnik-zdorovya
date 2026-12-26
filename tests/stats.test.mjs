@@ -76,6 +76,16 @@ export function run() {
   const mixed = summarizeGlucose([12, 4, 6, 8, 10].map((mmol,i) => ({id:`x${i}`,kind:'glucose',ts:база+i*60000,mmol,context:i<2?'fasting':'after-meal'})), {fastingMax:7,postMealMax:10,low:3.9})
   check('сахар: общая средняя, медиана и день на несортированном ряду', mixed.avg === 8 && mixed.median === 8 && mixed.days === 1)
   check('сахар: отдельные средние по моментам', mixed.byContext.fasting.avg === 8 && mixed.byContext['after-meal'].avg === 8)
+  const unknown = { ts: база, context: 'unknown', mmol: 11 }
+  const limits = { fastingMax: 7, postMealMax: 10, low: 3.9 }
+  const unclassified = summarizeGlucose([unknown, { ...unknown, mmol: 3 }], limits)
+  check('без момента нет доли и выдуманной цели, низкое значение учитывается', unclassified.withinTarget === null && unclassified.highCount === 0 && unclassified.lowCount === 1 && !unclassified.byContext['before-meal'])
+  const fromArchive = summarizeGlucose([{ ...unknown, context: undefined }], limits)
+  check('архив без контекста не получает оценку до еды', fromArchive.withinTarget === null && !fromArchive.highCount && fromArchive.byContext.unknown.count === 1)
+  const wide = summarizeGlucose([{ ...unknown, context: 'fasting', mmol: 17 }], { ...limits, fastingMax: 18 })
+  check('личная граница не скрывает предупреждение', wide.withinTarget === 0)
+  const partlyKnown = summarizeGlucose([unknown, { ...unknown, context: 'fasting', mmol: 6 }], limits)
+  check('доля по известным, среднее по всем', partlyKnown.withinTarget === 1 && partlyKnown.avg === 8.5 && partlyKnown.byContext.unknown.count === 1)
   check('сахар: пустой ряд без придуманных средних', summarizeGlucose([], {fastingMax:7,postMealMax:10,low:3.9}) === null)
   const shuffled = summarize([ряд[3],ряд[0],ряд[4],ряд[1],ряд[2]],135,85)
   check('даты диапазона не зависят от порядка записей', shuffled.firstTs===ряд[0].ts&&shuffled.lastTs===ряд[4].ts)

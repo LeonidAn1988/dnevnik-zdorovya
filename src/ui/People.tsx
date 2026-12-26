@@ -11,7 +11,7 @@
  * одинаковых блока подряд, в которых легко удалить не того.
  */
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { IntakeSlot, LabTest, Measurement, Regimen, Person, Settings as SettingsData } from '../types'
 import {
   distinctName,
@@ -20,8 +20,8 @@ import {
   MAX_PEOPLE,
   nameTakenBy,
   namesakesOf,
-  newPersonId,
   newSlotId,
+  ПЕРВЫЙ,
   personDeletionBlockers,
   ProfileChangedError,
   readingOwnerId,
@@ -39,10 +39,12 @@ function DeviceMemory({
   person,
   people,
   onChange,
+  disabled = false,
 }: {
   person: Person
   people: Person[]
   onChange: (next: 1 | 2 | undefined) => void
+  disabled?: boolean
 }) {
   const свободные = freeDeviceUsers(people, person.id)
 
@@ -52,17 +54,18 @@ function DeviceMemory({
         Кнопка пользователя на тонометре
       </div>
       <div className="segmented segmented--fill" role="group" aria-label={`Кнопка на тонометре, ${distinctName(people, person)}`}>
-        <button aria-pressed={person.deviceUser === undefined} onClick={() => onChange(undefined)}>
+        <button type="button" disabled={disabled} aria-pressed={person.deviceUser === undefined} onClick={() => onChange(undefined)}>
           Нет
         </button>
         {([1, 2] as const).map((memory) => (
           <button
+            type="button"
             key={memory}
             aria-pressed={person.deviceUser === memory}
             // Занятую другим кнопку не отдаём: два человека на одной памяти —
             // это один дневник давления на двоих, где не разобрать, чьё
             // измерение, и разобрать потом уже нельзя.
-            disabled={!свободные.includes(memory)}
+            disabled={disabled || !свободные.includes(memory)}
             onClick={() => onChange(memory)}
           >
             {memory}
@@ -74,6 +77,68 @@ function DeviceMemory({
           ? 'С прибора записи не загружаются. Давление можно записывать вручную.'
           : 'Измерение ложится тому, чья кнопка нажата на приборе.'}
       </div>
+    </div>
+  )
+}
+
+/** Черновик живёт только на этом экране. Закрытие любым способом его сбрасывает. */
+export function NewPersonScreen({ people, measurements, onCreate, onBack }: {
+  people: Person[]
+  measurements: Measurement[]
+  onCreate: (person: Person) => Promise<void>
+  onBack: () => void
+}) {
+  const [name, setName] = useState('')
+  const [deviceUser, setDeviceUser] = useState<Person['deviceUser']>()
+  const [failure, setFailure] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const clean = name.trim().replace(/\s+/gu, ' ')
+  const duplicate = nameTakenBy(people, '', clean)
+  const nameError = !clean && name ? 'Введите имя.'
+    : clean === ПЕРВЫЙ ? 'Укажите имя человека, чтобы различать дневники.'
+    : duplicate ? 'Такое имя уже есть. Добавьте фамилию или другое уточнение.' : ''
+  const blocked = people.length >= MAX_PEOPLE ? `В дневнике уже ${MAX_PEOPLE} человек.`
+    : deviceUser && !freeDeviceUsers(people).includes(deviceUser)
+      ? 'Кнопка уже занята. Выберите другую или нажмите «Нет».' : ''
+  const inherited = deviceUser ? measurements.filter(m => !m.person && m.user === deviceUser).length : 0
+  const valid = clean && !nameError && !blocked
+  return (
+    <div className="stack">
+      <BackBar onBack={onBack} />
+      <form className="card stack" aria-label="Новый профиль" data-busy={busy} onSubmit={async event => {
+        event.preventDefault()
+        if (!valid || submitting.current) return
+        submitting.current = true
+        setBusy(true)
+        setFailure('')
+        try {
+          await onCreate({ id: `p${crypto.randomUUID()}`, name: clean, deviceUser })
+        } catch (error) {
+          setFailure(error instanceof ProfileChangedError ? error.message
+            : 'Не удалось создать профиль. Проверьте имя и повторите попытку.')
+        } finally {
+          submitting.current = false
+          setBusy(false)
+        }
+      }}>
+        <h2>Новый профиль</h2>
+        <Field label="Имя">
+          <input required value={name} disabled={busy} placeholder="Как называть в дневнике"
+            aria-invalid={!!nameError} aria-describedby={nameError ? 'new-person-name-error' : undefined}
+            onChange={event => { setName(event.target.value); setFailure('') }} />
+        </Field>
+        {nameError && <div className="critical-text" id="new-person-name-error" role="alert">{nameError}</div>}
+        <DeviceMemory person={{ id: '', name: 'новый профиль', deviceUser }} people={people} disabled={busy}
+          onChange={memory => { setDeviceUser(memory); setFailure('') }} />
+        {!blocked && inherited > 0 && <Banner tone="warning">В новый дневник попадут прежние измерения без имени с кнопки {deviceUser} ({inherited}). Проверьте, кому они принадлежат.</Banner>}
+        <div className="muted">Новый профиль сразу станет активным.</div>
+        {(blocked || failure) && <div className="critical-text" role="alert">{blocked || failure}</div>}
+        <div className="row row--stack">
+          <button type="submit" className="btn btn--primary" disabled={!valid || busy}>{busy ? 'Сохраняю…' : 'Создать профиль'}</button>
+          <button type="button" className="btn" disabled={busy} onClick={onBack}>Отмена</button>
+        </div>
+      </form>
     </div>
   )
 }
@@ -540,7 +605,6 @@ export function People({
   measurements,
   regimens,
   labs,
-  onChange,
   onOpenPerson,
   onBack,
 }: {
@@ -549,8 +613,7 @@ export function People({
   measurements: Measurement[]
   regimens: Regimen[]
   labs: LabTest[]
-  onChange: (next: Partial<SettingsData>) => void
-  onOpenPerson: (id: string) => void
+  onOpenPerson: (id: string | null) => void
   onBack: () => void
 }) {
   const { people } = settings
@@ -558,18 +621,6 @@ export function People({
   /** Сами двойники — по ним и нажимают: у каждого своя различающая черта. */
   const двойники = people.filter(p => nameTakenBy(people, p.id, p.name))
   const счёт = (id: string) => tallyOf(people, measurements, regimens, labs, id)
-
-  function добавить() {
-    const id = newPersonId(Date.now())
-    const свободная = freeDeviceUsers(people)[0]
-    onChange({
-      people: [...people, { id, name: '', deviceUser: свободная }],
-      // Сразу переключаемся на нового: его заводят, чтобы им заняться, и
-      // искать переключатель после этого — лишний шаг.
-      activePerson: id,
-    })
-    onOpenPerson(id)
-  }
 
   return (
     <div className="stack">
@@ -619,7 +670,7 @@ export function People({
         </ul>
 
         <div className="row" style={{ marginTop: 'var(--space-4)' }}>
-          <button className="btn" onClick={добавить} disabled={people.length >= MAX_PEOPLE}>
+          <button className="btn" onClick={() => onOpenPerson(null)} disabled={people.length >= MAX_PEOPLE}>
             Добавить человека
           </button>
         </div>

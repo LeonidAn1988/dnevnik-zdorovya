@@ -1,6 +1,6 @@
 import { addDays } from './days'
-import type { BpReading, GlucoseContext, GlucoseReading } from '../types'
-import { dayPart, glucoseCeiling, isWithinTarget, type DayPart, type GlucoseTargets } from './classify'
+import { GLUCOSE_CONTEXT_ORDER, type BpReading, type GlucoseContext, type GlucoseReading } from '../types'
+import { dayPart, classifyGlucose, glucoseCeiling, isWithinTarget, type DayPart, type GlucoseTargets } from './classify'
 
 // ── общее ядро ─────────────────────────────────────────────────────────────
 
@@ -210,7 +210,7 @@ export interface GlucoseSummary {
   max: number
   sd: number
   /** Доля замеров в целевом диапазоне с учётом момента замера, 0..1. */
-  withinTarget: number
+  withinTarget: number | null
   /** Сколько раз сахар был ниже порога — самое важное число в диабетическом дневнике. */
   lowCount: number
   highCount: number
@@ -226,15 +226,20 @@ export function summarizeGlucose(readings: GlucoseReading[], targets: GlucoseTar
   const stats = describe(readings.map((r) => r.mmol))!
 
   const byContext: Partial<Record<GlucoseContext, Series>> = {}
-  for (const context of ['fasting', 'before-meal', 'after-meal', 'bedtime', 'night'] as GlucoseContext[]) {
-    const subset = readings.filter((r) => r.context === context)
+  for (const context of [...GLUCOSE_CONTEXT_ORDER, 'unknown' as const]) {
+    const subset = readings.filter(r => context === 'unknown' ? !GLUCOSE_CONTEXT_ORDER.includes(r.context) : r.context === context)
     const described = describe(subset.map((r) => r.mmol))
     if (described) byContext[context] = described
   }
 
-  const withinTarget = readings.filter(
-    (r) => r.mmol >= targets.low && r.mmol < glucoseCeiling(r.context, targets),
-  ).length
+  let withinTarget = 0, highCount = 0, evaluated = 0
+  for (const reading of readings) {
+    const ceiling = glucoseCeiling(reading.context, targets)
+    if (ceiling === null) continue
+    evaluated++
+    if (reading.mmol >= ceiling) highCount++
+    else if (classifyGlucose(reading.mmol, reading.context, targets).level === 'normal') withinTarget++
+  }
 
   return {
     days: new Set(readings.map(r => new Date(r.ts).setHours(0,0,0,0))).size,
@@ -244,9 +249,9 @@ export function summarizeGlucose(readings: GlucoseReading[], targets: GlucoseTar
     min: stats.min,
     max: stats.max,
     sd: stats.sd,
-    withinTarget: withinTarget / readings.length,
+    withinTarget: evaluated ? withinTarget / evaluated : null,
     lowCount: readings.filter((r) => r.mmol < targets.low).length,
-    highCount: readings.filter((r) => r.mmol >= glucoseCeiling(r.context, targets)).length,
+    highCount,
     byContext,
     firstTs: period.min,
     lastTs: period.max,

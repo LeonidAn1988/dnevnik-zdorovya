@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
-import type { Medicine, Regimen } from '../types'
+import { cabinetCourses } from '../logic/cabinet'
+import { distinctName } from '../logic/people'
+import type { Medicine, Person, Regimen } from '../types'
 import {
   type Stock,
   addPack,
@@ -20,6 +22,7 @@ import {
   expiryToMonth,
   setStockLots,
   timesOf,
+  trackedSince,
 } from '../logic/medicines'
 import { instructionUrl } from '../logic/drugs'
 import { cleanTradeName, pharmacyLinks, searchEngineUrl } from '../logic/pharmacies'
@@ -27,7 +30,7 @@ import { platform } from '../platform/ports'
 import { addDays, daysBetween } from '../logic/days'
 import { calendarDay } from '../logic/intakeState'
 import { plural } from '../logic/plural'
-import { describeEnd, describeSchedule } from '../logic/regimen'
+import { describeEnd, describeSchedule, formatDay, regimenFinished } from '../logic/regimen'
 import { describeRhythm } from '../logic/rhythm'
 import { packUnit, unitsOf, doseUnit, toPackUnits } from '../logic/units'
 import { NumberField } from './NumberField'
@@ -70,6 +73,7 @@ export function MedicineCard({
   onEdit,
   owner,
   people = [],
+  personFilter = null,
   pharmacies = [],
   editLeft = false,
 }: {
@@ -85,7 +89,8 @@ export function MedicineCard({
   onEdit: () => void
   /** Кто её принимает. Пусто — человек один или не принимает никто. */
   owner?: string | null
-  people?: { id: string; name: string }[]
+  people?: Person[]
+  personFilter?: string | null
   /** Выбранные аптеки: по кнопке на каждую. */
   pharmacies?: readonly string[]
   /**
@@ -99,14 +104,7 @@ export function MedicineCard({
 }) {
   const medicine = stock.box
   const приёмы = stock.intakes
-  /**
-   * Курс, о котором говорит карточка.
-   *
-   * Их может быть несколько — одну упаковку принимают двое. Подробности
-   * расписания показываем по первому: разложить два разных расписания в одной
-   * карточке негде, а кто именно принимает, написано строкой выше.
-   */
-  const курс = приёмы[0]
+  const personName = (id: string) => distinctName(people, people.find(p => p.id === id))
   const [addingPack, setAddingPack] = useState(false)
   const [newExpiry, setNewExpiry] = useState('')
   const [packValue, setPackValue] = useState(String(medicine.packSize ?? ''))
@@ -179,26 +177,27 @@ export function MedicineCard({
   const date = checkDate ? new Date(checkDate + 'T00:00:00').getTime() : null
   const forecast = date === null ? null : stockOnDay(medicine, приёмы, now, date)
   const estimated = isEstimated(medicine, приёмы, now)
-  const perDay = курс ? perDayOf(курс, now) : null
-
-  /**
-   * Схема с меняющейся дозой — одной строкой: по сколько сейчас и когда
-   * следующая перемена. Без срока человек не знает, что доза скоро изменится,
-   * и держит это в голове сам — ровно то, ради чего схема и заводилась.
-   */
-  const этап = курс ? stageOn(курс, now) : null
+  const { visible, active, single: курс, shared } = cabinetCourses(stock, personFilter, now)
+  const schedule = (c: Stock['intakes'][number]) => {
+    if (regimenFinished(c, now, stageOn(c, now))) return describeEnd(c, now) || 'Курс завершён'
+    const day = Math.max(trackedSince(c, now), now)
+    const stage = stageOn(c, day)
+    const text = stage?.perTime === 0 ? 'Перерыв'
+      : describeSchedule(timesOf(c, day), describeRhythm(c.rhythm), perDayOf(c, day)) || 'По потребности'
+    return day > now ? `С ${formatDay(day)} · ${text}` : text
+  }
   const схема = (() => {
-    if (!этап) return null
-    if (этап.finished) return 'курс закончен'
-    const доза = `по ${formatCount(этап.perTime)} ${doseUnit(курс!, этап.perTime)} · ${timesOf(курс!, now).join(' и ')}`
+    if (!курс) return null
+    const этап = stageOn(курс, now)
+    if (!этап || этап.finished) return null
+    const доза = этап.perTime === 0 ? 'Перерыв' : `по ${formatCount(этап.perTime)} ${doseUnit(курс, этап.perTime)} · ${timesOf(курс, now).join(' и ')}`
     if (этап.endsAt === null) return `${доза}, дальше так же`
     const дней = Math.max(0, daysBetween(now, этап.endsAt))
-    const следующий = курс?.plan?.[этап.index + 1]
-    const дальше = следующий ? `дальше по ${formatCount(следующий.perTime)} ${doseUnit(курс!, следующий.perTime)} · ${(следующий.times ?? курс?.times ?? []).join(' и ')}` : 'дальше приём заканчивается'
+    const следующий = курс.plan?.[этап.index + 1]
+    const дальше = !следующий ? 'дальше приём заканчивается' : следующий.perTime === 0 ? 'дальше перерыв'
+      : `дальше по ${formatCount(следующий.perTime)} ${doseUnit(курс, следующий.perTime)} · ${(следующий.times ?? курс.times ?? []).join(' и ')}`
     return `${доза} ещё ${дней} ${plural(дней, 'день', 'дня', 'дней')}, ${дальше}`
   })()
-
-  const schedule = describeSchedule(курс ? timesOf(курс, now) : undefined, describeRhythm(курс?.rhythm), perDay)
 
   const аптеки = pharmacyLinks(medicine, pharmacies)
   const поВеществу = аптеки.filter((а) => а.innHref)
@@ -241,7 +240,7 @@ export function MedicineCard({
 
         {/* Курс кончается раньше, чем запас: докупать нечего, и полоса запаса
             тут только пугала бы месячной меркой. */}
-        {enough && курс && <div className="supply supply--ok">Хватит до конца курса</div>}
+        {enough && active.length > 0 && <div className="supply supply--ok">Хватит до конца курса</div>}
         {left !== null && (medicine.stockLots || medicine.expires != null) && <details>
           <summary>Проверить запас на дату</summary>
           <Field label="Дата проверки">
@@ -253,7 +252,7 @@ export function MedicineCard({
               'Нет прогноза. Проверьте дату и расход по курсам.'}</p>
         </details>}
 
-        {курс && приёмы.length === 1 && onOpenRegimen && <button className="btn btn--primary" onClick={() => onOpenRegimen(курс.regimenId)}>Курс приёма</button>}
+        {visible.length === 1 && onOpenRegimen && <button className="btn btn--primary" onClick={() => onOpenRegimen(visible[0].regimenId)}>Курс приёма</button>}
         <details style={{ marginTop: 'var(--space-4)' }}>
         <summary>Пополнить запас</summary>
         <Field label="Годен до · новая упаковка">
@@ -316,13 +315,13 @@ export function MedicineCard({
          * Коробка без курса — не ошибка: так лежит бинт, активированный уголь,
          * запасная пачка. Поэтому подсказка, а не предупреждение, и убрать её
          * можно, просто уйдя назад. */}
-        {!курс && onOpenRegimen && (
+        {!visible.length && onOpenRegimen && (
           <div style={{ marginTop: 'var(--space-4)' }}>
             <Banner tone="info">
-              <b>Курс приёма не задан</b>
+              <b>{приёмы.length && personFilter ? `${personName(personFilter)} · курс не задан` : 'Курс приёма не задан'}</b>
               <div style={{ marginTop: 4 }}>
-                Пока его нет, напоминания не приходят и запас не считается. Если коробка просто лежит в шкафу — так и
-                оставьте.
+                {приёмы.length ? 'Запас учитывает назначения других людей в семье.'
+                  : 'Пока курса нет, напоминания не приходят и запас не считается. Если коробка просто лежит в шкафу, так и оставьте.'}
               </div>
               <div className="row" style={{ marginTop: 'var(--space-3)' }}>
                 <button className="btn btn--primary" onClick={() => onOpenRegimen(null)}>
@@ -427,14 +426,14 @@ export function MedicineCard({
 
         <dl className="detail">
           <Row
-            label="Остаток"
+            label={shared ? 'Общий остаток' : 'Остаток'}
             // Половинки — дробью и с запятой: «55.5 шт.» это машинный вывод.
             value={left === null ? '' : `${estimated ? '≈ ' : ''}${formatCount(left)} ${packUnit(medicine)}`}
-            note={курс?.autoDeduct ? 'отмечать не нужно' : estimated ? 'по расчёту' : undefined}
+            note={shared ? 'Учитываются курсы всей семьи' : estimated ? 'по расчёту' : undefined}
           />
           <Row
-            label="Приём"
-            value={приёмы.length > 1 ? `${приёмы.length} курса · расход суммируется` : schedule}
+            label={курс && people.length > 1 ? `Приём · ${personName(курс.person)}` : 'Приём'}
+            value={курс ? schedule(курс) : active.length > 1 ? 'Несколько схем' : visible.length === 1 ? schedule(visible[0]) : visible.length ? 'Курсы завершены' : 'Нет курсов'}
             note={курс?.meal === 'before' ? (курс.mealMinutes ? `за ${курс.mealMinutes} мин до еды` : 'до еды') : курс?.meal === 'after' ? (курс.mealMinutes ? `через ${курс.mealMinutes} мин после еды` : 'после еды') : курс?.meal === 'during' ? 'во время еды' : undefined}
           />
           {/* Конец курса отдельной строкой, а не припиской к расписанию: после
@@ -442,12 +441,17 @@ export function MedicineCard({
               факт — такой же, как срок годности у коробки. */}
           {курс && describeEnd(курс, now) && <Row label="Принимать до" value={describeEnd(курс, now)!} />}
 
+          {курс?.autoDeduct && <Row label="Списание" value="Автоматически, отмечать не нужно" />}
           {схема && <Row label="Как принимать" value={схема} />}
           {/* `== null` ловит и `undefined`: у коробки, пришедшей из копии или
               слияния, поля может не быть вовсе, и `monthYear` печатал «undefined NaN». */}
           <Row label="Годен по" value={medicine.stockLots ? 'Разные сроки по партиям' : medicine.expires == null ? '' : `${new Date(medicine.expires).getDate()} ${monthYear(medicine.expires)}`} />
         </dl>
-        {приёмы.length > 1 && onOpenRegimen && <div className="stack">{приёмы.map(c => <button key={c.regimenId} className="btn" onClick={() => onOpenRegimen(c.regimenId)}>{people.length > 1 ? `${people.find(p => p.id === c.person)?.name || 'Без имени'} · ` : ''}{describeSchedule(timesOf(c, now), describeRhythm(c.rhythm), perDayOf(c, now))} · {describeEnd(c, now) || 'без срока'}</button>)}</div>}
+        {visible.length > 1 && onOpenRegimen && <div className="stack">{visible.map(c =>
+          <button key={c.regimenId} className="btn" onClick={() => onOpenRegimen(c.regimenId)}>
+            {people.length > 1 && `${personName(c.person)} · `}{schedule(c)}
+            {!regimenFinished(c, now, stageOn(c, now)) && ` · ${describeEnd(c, now) || 'без срока'}`}
+          </button>)}</div>}
         <details style={{ marginTop: 'var(--space-4)' }}>
           <summary>Подробности препарата</summary>
           <dl className="detail">
@@ -569,7 +573,7 @@ export function MedicineCard({
                 {confirming.courses.length > 0 && <>
                   <p>Удалятся курсы и все отметки. Напоминания прекратятся.</p>
                   <ul>{confirming.courses.map((row, index) => <li key={row.id}>
-                    {people.find(person => person.id === row.person)?.name || 'Без имени'} · курс {index + 1} · отметок {historyTotal(row).taken + (row.taken?.length ?? 0)}
+                    {personName(row.person)} · курс {index + 1} · отметок {historyTotal(row).taken + (row.taken?.length ?? 0)}
                   </li>)}</ul>
                 </>}
                 <p>Отменить удаление нельзя. При синхронизации оно затронет и другие устройства.</p>

@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { LabPhoto, LabResult, LabTest, Regimen } from '../types'
+import type { LabPhoto, LabResult, LabTest, Person, Regimen } from '../types'
 import { regimenEndDay } from '../logic/regimen'
 import {
   DEFAULT_LAB_TIME,
@@ -20,17 +20,19 @@ import {
   describeDue,
   describeFrozen,
   formatDay,
-  formatValue,
+  formatLabValues,
   labsOf,
   lastResult,
   newLabId,
   newResultId,
+  parseLabNumber,
   sortLabs,
+  withResultUnits,
 } from '../logic/labs'
 import { BackBar, Banner, Field } from './bits'
 import { getLabPhotoBytes, getLabPhotos } from '../db/store'
 import { platform, type LabDeletion } from '../platform/ports'
-import { MAX_LABS_PER_PERSON } from '../logic/reminders'
+import { MAX_LABS_PER_PERSON, MAX_LAB_REMINDERS, labReminderQueue } from '../logic/reminders'
 import { formatBytes } from './photo'
 import { registerBackLayer } from './backLayers'
 import { useDraftState, useFormDraft } from './useDraftState'
@@ -150,7 +152,7 @@ function LabForm({
       owner,
       unit: unit.trim() || undefined,
       note: note.trim() || undefined,
-      results: test?.results ?? [],
+      results: test ? withResultUnits(test) : [],
       schedule: хочуСрок
         ? {
             due: день as number,
@@ -181,6 +183,7 @@ function LabForm({
         <Field label="Единица измерения — не обязательно">
           <input className="input" value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="мкМЕ/мл" />
         </Field>
+        {!!test?.results.length && <div className="muted">Новая единица применяется только к следующим результатам.</div>}
         <Field label="Заметка — не обязательно">
           <input
             className="input"
@@ -314,6 +317,9 @@ function ResultForm({
   const draft = useFormDraft('lab-result:' + test.id, test)
   const [day, setDay] = draft.field('day', toInput(now))
   const [value, setValue] = draft.field('value', '')
+  const [enteredUnit, setEnteredUnit] = draft.field<string | null | undefined>('unit', undefined)
+  const unit = enteredUnit === undefined ? test.unit : enteredUnit
+  const число = parseLabNumber(value)
   const [note, setNote] = draft.field('note', '')
   const [ошибка, setОшибка] = draft.field<string | null>('error', null)
 
@@ -323,10 +329,11 @@ function ResultForm({
       setОшибка('Проверьте дату сдачи')
       return
     }
-    // Запятая — то, как число набирают на русской раскладке.
-    const число = Number(value.replace(',', '.'))
-    const есть = value.trim() !== '' && Number.isFinite(число)
-    if (!есть && !note.trim()) {
+    if (число === undefined) {
+      setОшибка('Проверьте число. Введите его без пометок или перенесите в текст целиком.')
+      return
+    }
+    if (число === null && !note.trim()) {
       setОшибка('Запишите число или перепишите бланк в заметку — иначе записывать нечего')
       return
     }
@@ -334,7 +341,8 @@ function ResultForm({
     void onSave({
       id: newResultId(now),
       day: день,
-      values: есть ? [число] : [],
+      values: число === null ? [] : [число],
+      unit: unit ?? null,
       note: note.trim() || undefined,
     }).then(saved => { if (saved) draft.clear() })
   }
@@ -345,14 +353,20 @@ function ResultForm({
         <div className="tile__label" style={{ marginBottom: 'var(--space-2)' }}>Результат: {test.name}</div>
         <FormDraftNotice conflict={draft.conflict} onReload={draft.clear} onKeep={draft.keep} />
         <Field label="Когда сдали">
-          <input className="input" type="date" value={day} onChange={(e) => setDay(e.target.value)} />
+          <input className="input" type="date" value={day} onChange={(e) => { setDay(e.target.value); setОшибка(null) }} />
         </Field>
-        <Field label={test.unit ? `Число, ${test.unit}` : 'Число'}>
+        <Field label={unit ? `Число, ${unit}` : 'Число'}>
           <input
             className="input"
             inputMode="decimal"
             value={value}
-            onChange={(e) => setValue(e.target.value)}
+            aria-invalid={ошибка && число === undefined ? true : undefined}
+            onChange={(e) => {
+              const next = e.target.value
+              setValue(next)
+              setEnteredUnit(next.trim() ? unit ?? null : undefined)
+              setОшибка(null)
+            }}
             placeholder="2,1"
             autoFocus
           />
@@ -362,13 +376,20 @@ function ResultForm({
             className="input"
             rows={3}
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => { setNote(e.target.value); if (число !== undefined) setОшибка(null) }}
             placeholder="Гемоглобин 138, лейкоциты 6,2…"
           />
         </Field>
         {ошибка && (
-          <div style={{ marginTop: 'var(--space-2)' }}>
+          <div role="alert" style={{ marginTop: 'var(--space-2)' }}>
             <Banner tone="warning">{ошибка}</Banner>
+            {число === undefined && <button className="btn" type="button" onClick={() => {
+              const text = value + (unit ? ' ' + unit : '')
+              setNote(note ? text + '\n' + note : text)
+              setValue('')
+              setEnteredUnit(undefined)
+              setОшибка(null)
+            }}>Перенести в текст</button>}
           </div>
         )}
         <div className="row row--stack" style={{ marginTop: 'var(--space-3)' }}>
@@ -600,6 +621,8 @@ export function Labs({
   regimens,
   person,
   personName,
+  people = [{ id: person, name: personName ?? '' }],
+  selectedPeople = [person],
   now,
   onSave,
   onDelete,
@@ -607,6 +630,8 @@ export function Labs({
   onDeletePhoto,
   onBack,
 }: {
+  people?: Person[]
+  selectedPeople?: readonly string[]
   labs: LabTest[]
   regimens: Regimen[]
   person: string
@@ -649,6 +674,9 @@ export function Labs({
   const [обновление, setОбновление] = useState(0)
 
   const мои = useMemo(() => sortLabs(labsOf(labs, person), regimens, now), [labs, regimens, person, now])
+  const waitlisted = useMemo(() => selectedPeople.includes(person)
+    ? labReminderQueue(labs, regimens, now, people, selectedPeople).waitlisted.filter(t => t.owner === person)
+    : [], [labs, regimens, now, people, selectedPeople, person])
 
   /**
    * Сколько занято снимками. Пока их нет — строки нет: пустое «0 Б» только
@@ -733,13 +761,19 @@ export function Labs({
                   <div className="muted">
                     Последний — {formatDay(последний.day, now)}
                     {последний.values.length > 0
-                      ? `: ${последний.values.map(formatValue).join('; ')}${test.unit ? ' ' + test.unit : ''}`
+                      ? `: ${formatLabValues(test, последний)}`
                       : ''}
                     {последний.note ? ` · ${последний.note}` : ''}
                   </div>
                 ) : (
                   <div className="muted">Результатов пока нет</div>
                 )}
+                {test.results.length > 1 && <details>
+                  <summary>Предыдущие результаты ({test.results.length - 1})</summary>
+                  {test.results.filter(row => row !== последний).sort((a, b) => b.day - a.day).map(row =>
+                    <p key={row.id}>{[formatDay(row.day, now), formatLabValues(test, row), row.note].filter(Boolean).join(' · ')}</p>
+                  )}
+                </details>}
                 {разрыв && (
                   <div style={{ marginTop: 'var(--space-2)' }}>
                     <Banner tone="info">{разрыв}</Banner>
@@ -778,12 +812,10 @@ export function Labs({
         </div>
       )}
 
-      {мои.filter((t) => t.schedule).length > MAX_LABS_PER_PERSON && (
-        // Потолок молчать не вправе: девятый анализ виден в списке, а
-        // напоминаний по нему не будет, и человек об этом не догадается.
+      {waitlisted.length > 0 && (
         <div className="muted" style={{ marginTop: 'var(--space-3)' }}>
-          Напоминания ставятся для первых {MAX_LABS_PER_PERSON} анализов со сроком. Остальные видны здесь, но о них
-          телефон не напомнит.
+          В очереди до {MAX_LABS_PER_PERSON} анализов на человека и до {MAX_LAB_REMINDERS} сигналов на всю семью.
+          Пока вне очереди — {waitlisted.map(test => test.name).join(', ')}.
         </div>
       )}
 

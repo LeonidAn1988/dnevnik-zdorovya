@@ -12,6 +12,11 @@ import {
   occurrencesOf,
   resultFor,
   lastResult,
+  parseLabNumber,
+  formatLabValues,
+  withResultUnits,
+  toJson,
+  parseJson,
   nextDue,
   labState,
   describeDue,
@@ -20,6 +25,8 @@ import {
   labsOf,
   labsDue,
   buildLabReminders,
+  pendingLabTests,
+  labReminderQueue,
   labId,
   LAB_ID_BASE,
   LAB_ID_MAX,
@@ -49,6 +56,36 @@ export function run() {
       failures++
     }
   }
+
+  const nine = Array.from({ length: 9 }, (_, i) => анализ({ id: String(i), schedule: { due: день(10 - i) } }))
+  const queue = pendingLabTests([
+    ...Array.from({ length: 8 }, (_, i) => анализ({ id: 'empty' + i })),
+    анализ({ id: 'done', schedule: { due: день(2) }, results: [результат({ day: день(2) })] }),
+    анализ({ id: 'far', schedule: { due: день(200) } }),
+    ...nine,
+  ], [], старт)
+  check('места занимают только анализы с будущими сигналами', queue.length === 9)
+  check('девятый анализ с ближайшим сроком первый в очереди', queue[0]?.id === '8' && queue[8]?.id === '0')
+
+  const people = [{ id: 'p1' }, { id: 'p2' }]
+  const family = Array.from({ length: 16 }, (_, i) => анализ({
+    id: 'family' + i, owner: i < 8 ? 'p1' : 'p2', schedule: { due: день(2 + 3 * i) },
+  }))
+  const all = labReminderQueue(family, [], старт, people)
+  check('из 48 сигналов влезают 45, последний анализ второго профиля в ожидании',
+    all.owners.join() === 'p1,p2' && all.waitlisted.map(t => t.id).join() === 'family15')
+  check('невыбранный профиль не занимает очередь',
+    labReminderQueue(family, [], старт, people, ['p2']).waitlisted.length === 0)
+  check('личная очередь ограничена восемью анализами',
+    labReminderQueue(nine, [], старт, people).waitlisted.map(t => t.id).join() === '0')
+  const done = анализ({ id: 'done', schedule: { due: день(2) }, results: [результат({ day: день(2) })] })
+  const frozen = анализ({ id: 'frozen', schedule: { due: день(2), afterRegimen: 'missing' } })
+  check('настройки не считают сданный анализ поводом для сигнала',
+    labReminderQueue([done], [], старт, people).owners.length === 0)
+  check('замороженная привязка сохраняет сигнал на последнюю дату',
+    labReminderQueue([frozen], [], старт, people).owners.join() === 'p1')
+  check('после последнего сигнала замороженной даты напоминать не о чем',
+    labReminderQueue([done, frozen], [], день(5), people).owners.length === 0)
 
   // ── дата сдачи ───────────────────────────────────────────────────────────
   check('без расписания даты нет', dueOf(анализ({})) === null)
@@ -257,6 +294,24 @@ export function run() {
   check('результаты складываются, а не заменяются', слит?.results.length === 2, String(слит?.results.length))
   check('и идут по дате', слит?.results.map((r) => r.id).join() === 'a,b')
   check('одинаковое слияние ничего не меняет', mergeLab(мой, мой) === null)
+  for (const [raw, parsed] of [['',null],['  ',null],['0',0],['+01,0',1],[' 2,1 ',2.1],['-.5',-0.5]]) {
+    check(`число в бланке «${raw}»`, parseLabNumber(raw) === parsed)
+  }
+  for (const raw of ['2,1*','1,','<2','1 234','1e3','1..3','0x10','9007199254740993','NaN','Infinity']) {
+    check(`не выдаём «${raw}» за число или пустую строку`, parseLabNumber(raw) === undefined)
+  }
+  const old = { ...мой, unit: 'ед. А' }
+  const newer = { ...чужой, unit: 'ед. Б' }
+  const combined = mergeLab(old, newer)
+  check('слияние сохраняет исходные единицы обеих сторон', combined?.results.map(row => row.unit).join() === 'ед. А,ед. Б')
+  const noUnit = withResultUnits({ ...мой, unit: undefined })[0]
+  const marked = { ...old, results: [{ ...old.results[0], unit: 'первоначальная' }] }
+  const legacy = { ...old, updatedAt: 100 }
+  check('подпись не затирается более свежей копией старого клиента в любом порядке',
+    [mergeLab(legacy, marked), mergeLab(marked, legacy)].every(test => test?.results[0].unit === 'первоначальная'))
+  check('отсутствие единицы не заменяется новой', noUnit.unit === null && formatLabValues(newer, noUnit) === '2,1')
+  const restored = parseJson(toJson({ measurements: [], labs: [{ ...combined, results: [...combined.results, { ...noUnit, id: 'c' }] }] })).labs[0]
+  check('копия восстанавливает историю разных единиц и пропуски', restored.results.map(row => formatLabValues(restored, row)).join('/') === '2,1 ед. А/2,1 ед. Б/2,1')
   const переименован = анализ({ name: 'ТТГ и Т4', results: [результат({ id: 'a', day: старт })], updatedAt: 30 })
   check('имя берётся у свежего', mergeLab(мой, переименован)?.name === 'ТТГ и Т4')
 

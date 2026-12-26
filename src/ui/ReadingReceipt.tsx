@@ -11,9 +11,10 @@ const date = new Intl.DateTimeFormat('ru-RU', {
 /** Kept outside the entry form. The editor updates the original record by
  * id, even if its timestamp is outside the currently selected history. */
 export function ReadingReceipt({
-  owner, reading, onCorrect, tone, children,
+  owner, reading, onCorrect, tone, children, missing = false,
 }: {
   owner?: string
+  missing?: boolean
   reading: Measurement
   onCorrect?: (next: Measurement, expected: Measurement) => Promise<void>
   tone: 'good' | 'info'
@@ -37,17 +38,18 @@ export function ReadingReceipt({
     await onCorrect(next, original)
     setEditing(false)
   }
+  if (missing && !editing) return null
   return <div ref={region} className="reading-receipt no-print" tabIndex={-1}>
-    <Banner tone={tone}>
+    {!missing && <Banner tone={tone}>
       <div role="status">
         <div>{owner && <strong>{owner} · </strong>}{date.format(reading.ts)}</div>
         {children}
       </div>
       {onCorrect && !editing && <button className="btn" type="button" aria-haspopup={orbitEdit ? 'dialog' : undefined}
         onClick={() => orbitEdit ? orbitEdit(reading) : setEditing(true)}>Исправить запись</button>}
-    </Banner>
+    </Banner>}
     {editing && (isBp(reading)
-      ? <BpEditor reading={reading} onCancel={cancel} onSave={save} />
-      : <GlucoseEditor reading={reading} onCancel={cancel} onSave={save} />)}
+      ? <BpEditor reading={reading} missing={missing} onCancel={cancel} onSave={save} />
+      : <GlucoseEditor reading={reading} missing={missing} onCancel={cancel} onSave={save} />)}
   </div>
 }

@@ -26,8 +26,9 @@ export function formatDateTime(ts: number): string {
  * Один файл на оба дневника: колонка `kind` разделяет давление и сахар.
  * Так резервная копия остаётся одна, и её нельзя потерять по половинке.
  */
-export function toCsv(items: Measurement[]): string {
+export function toCsv(items: Measurement[], profileNames?: ReadonlyMap<string, string>): string {
   const header = ['datetime', 'kind', 'sys', 'dia', 'bpm', 'ihb', 'mov', 'mmol', 'context', 'user', 'source', 'note', 'person']
+  if (profileNames) header.push('profile_name')
   const rows = items.map((m) =>
     [
       formatDateTime(m.ts),
@@ -43,6 +44,7 @@ export function toCsv(items: Measurement[]): string {
       m.source,
       m.note ?? '',
       m.person ?? '',
+      ...(profileNames ? [profileNames.get(m.person ?? '') ?? ''] : []),
     ]
       .map(csvCell)
       .join(','),
@@ -289,7 +291,7 @@ const num = (value: string | undefined): number => Number(String(value ?? '').re
 
 function parseContext(value: string | undefined): GlucoseContext {
   const key = String(value ?? '').trim().toLowerCase()
-  return CONTEXT_ALIASES[key] ?? 'before-meal'
+  return Object.hasOwn(CONTEXT_ALIASES, key) ? CONTEXT_ALIASES[key] : 'unknown'
 }
 
 export interface ImportResult {
@@ -688,6 +690,7 @@ function parseLabs(raw: unknown): LabTest[] {
         values: Array.isArray(r.values)
           ? r.values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
           : [],
+        unit: r.unit === undefined ? undefined : строка(r.unit) ?? null,
         note: строка(r.note),
       }))
   }
@@ -792,7 +795,8 @@ export function parseJson(text: string): ImportResult {
       // Без идентификатора запись не сольётся ни с чем и не удалится ни по
       // какому надгробию — такой её лучше не пускать, чем копить дубли.
       .filter((m) => m && typeof m.ts === 'number' && typeof m.id === 'string' && m.id !== '')
-      .map((m) => (m.kind ? m : { ...m, kind: 'bp' as const }))
+      .map((m) => m.kind === 'glucose' ? { ...m, context: parseContext(m.context) }
+        : m.kind ? m : { ...m, kind: 'bp' as const })
       .filter((m) => (m.kind === 'glucose' ? Number.isFinite((m as never)['mmol']) : Number.isFinite((m as never)['sys'])))
     return {
       measurements: measurements as Measurement[],

@@ -10,7 +10,7 @@
  * пересказ Web Bluetooth или IndexedDB. Иначе порт перестаёт быть портом.
  */
 
-import type { LabPhoto, LabTest, Measurement, Medicine, Regimen, Settings, SoundScreen, Tombstone } from '../types'
+import type { LabPhoto, LabTest, Measurement, MeasurementImportStats, Medicine, Regimen, Settings, SoundScreen, Tombstone } from '../types'
 import type { DiskFile } from '../logic/yandex'
 import type { IntakeWrite, RegimenWrite } from '../logic/regimen'
 import type { ImportResult } from '../logic/io'
@@ -173,7 +173,7 @@ export interface StoragePort {
    */
   putMeasurements(items: Measurement[], stamp?: boolean, requireWrite?: boolean, expected?: Measurement, owner?: string): Promise<void>
   /** Insert missing, non-deleted measurements and return only committed inserts. */
-  addNewMeasurements(items: Measurement[], stamp?: boolean): Promise<Measurement[]>
+  addNewMeasurements(items: Measurement[], stamp?: boolean, stats?: MeasurementImportStats): Promise<Measurement[]>
   /** Из редактора удаляем только показанную версию, проверяя и владельца кнопки прибора. */
   deleteMeasurement(id: string, expected?: Measurement, owner?: string): Promise<void>
   /**

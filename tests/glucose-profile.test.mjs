@@ -108,6 +108,7 @@ export function run() {
   check('контекст: натощак', c1?.context === 'fasting', String(c1?.context))
 
   check('контекст: после еды', parseGlucoseContext(Uint8Array.from([0x02, 0x07, 0x00, 0x02]))?.context === 'after-meal')
+  check('произвольный замер — момент неизвестен', parseGlucoseContext(Uint8Array.from([0x02, 0x07, 0x00, 0x04]))?.context === 'unknown')
   check('контекст: перед сном', parseGlucoseContext(Uint8Array.from([0x02, 0x07, 0x00, 0x05]))?.context === 'bedtime')
 
   // Углеводы идут перед Meal и занимают три байта — без их пропуска съедется поле.

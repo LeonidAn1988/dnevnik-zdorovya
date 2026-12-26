@@ -210,6 +210,25 @@ test('удаление результата и снимка сохраняетс
   assert.deepEqual(data.labs[0].results, [result])
   assert.deepEqual(data.photos, [image])
 })
+test('смена единицы и параллельная сдача на старом устройстве сохраняют подписи каждого числа', () => {
+  const oldLab = { ...lab, unit: 'ед. А' }
+  const original = { ...base, labs: [oldLab] }
+  const a = { ...base, labs: [{ ...lab, unit: 'ед. Б', results: [
+    { ...lab.results[0], unit: 'ед. А' }, { id: 'new', day: evening, values: [9], unit: 'ед. Б' },
+  ] }] }
+  const b = { ...base, labs: [{ ...oldLab, results: [...lab.results, { id: 'parallel', day: day - 1, values: [4] }] }] }
+  const data = join(original, a, b)
+  assert.equal(data.labs[0].unit, 'ед. Б')
+  assert.deepEqual(data.labs[0].results.map(row => row.unit), ['ед. Б', 'ед. А', 'ед. А'])
+})
+test('клиент без единиц строк не стирает подпись известной сдачи', () => {
+  const marked = { ...base, labs: [{ ...lab, unit: 'новая', results: [
+    { ...lab.results[0], unit: 'исходная' },
+  ] }] }
+  const stale = { ...base, labs: [{ ...lab, unit: 'новая', updatedAt: day + 100 }] }
+  const data = join(marked, marked, stale)
+  assert.equal(data.labs[0].results[0].unit, 'исходная')
+})
 test('два тёзки и разные цели не склеиваются при первом соединении', () => {
   const a = { ...blank, settings: { targetSys: 125, targetDia: 80 } }
   const b = { ...blank, people: [other], settings: { targetSys: 130, targetDia: 85 } }

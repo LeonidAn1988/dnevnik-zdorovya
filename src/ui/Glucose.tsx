@@ -14,7 +14,7 @@ import type { GlucoseSummary } from '../logic/stats'
 import { describeWhen, measurementTime, toLocalInput } from '../logic/when'
 import { Banner, Reveal } from './bits'
 import { ValueField } from './ValueField'
-import { GlucoseEditor, OrbitEditContext } from './EditRow'
+import { GlucoseEditor, OrbitEditContext, useEditableRows } from './EditRow'
 import { PencilIcon } from './icons'
 
 const DATE_TIME = new Intl.DateTimeFormat('ru-RU', {
@@ -66,7 +66,8 @@ export function GlucoseEntry({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useDraftState(`glucose:${draftKey}:busy`, false)
   const [submitted, setSaved] = useState<GlucoseReading | null>(null)
-  const saved = submitted && readings ? readings.find(item => item.id === submitted.id) : submitted
+  const current = submitted && readings ? readings.find(item => item.id === submitted.id) : submitted
+  const saved = current ?? submitted
   const valueRef = useRef<{ focus(): void }>(null)
   const contextRef = useRef<HTMLFieldSetElement>(null)
   useEffect(() => { setHint(!value.trim() ? initialContext : undefined) }, [initialContext])
@@ -83,7 +84,7 @@ export function GlucoseEntry({
   const showPreview = complete && (!orbit || !canExtendGlucose(input))
   const preview = showPreview && context ? classifyGlucose(mmol, context, targets) : null
   const warning = showPreview ? glucoseAlertFor(mmol, targets) : null
-  const savedWarning = saved && orbit ? glucoseAlertFor(saved.mmol, targets) : null
+  const savedWarning = saved ? glucoseAlertFor(saved.mmol, targets) : null
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -137,17 +138,18 @@ export function GlucoseEntry({
     setEditingWhen(false)
   }
 
+  const savedCeiling = saved && glucoseCeiling(saved.context, targets)
   const ceiling = context ? glucoseCeiling(context, targets) : null
 
   return <>
-    {saved && <ReadingReceipt key={saved.id} owner={owner} reading={saved} onCorrect={onCorrect}
+    {saved && <ReadingReceipt key={saved.id} missing={!current} owner={owner} reading={saved} onCorrect={onCorrect}
       tone={classifyGlucose(saved.mmol, saved.context, targets).level === 'normal' ? 'good' : 'info'}>
       <b>Записано: {десятичное(saved.mmol)} ммоль/л</b>
-      <div>{GLUCOSE_CONTEXT_LABELS[saved.context]} —{' '}
-        {classifyGlucose(saved.mmol, saved.context, targets).label.toLowerCase()} при вашей цели ниже{' '}
-        {десятичное(glucoseCeiling(saved.context, targets))}
+      <div>{GLUCOSE_CONTEXT_LABELS[saved.context]}
+        {!savedWarning && savedCeiling != null && <> — {classifyGlucose(saved.mmol, saved.context, targets).label.toLowerCase()} при вашей цели ниже{' '}
+          {десятичное(savedCeiling)}</>}
       </div>
-      <div className="muted">{GLUCOSE_SCALE_NOTE}</div>
+      {!savedWarning && <div className="muted">{GLUCOSE_SCALE_NOTE}</div>}
       {savedWarning && <div role="status">
         <strong>{savedWarning.text}</strong>
         <div className="muted">{ADVICE_NOTE}</div>
@@ -223,7 +225,7 @@ export function GlucoseEntry({
 
           <div className="muted" style={{ marginTop: 'var(--space-2)' }}>
             {context && ceiling !== null
-              ? `${GLUCOSE_CONTEXT_LABELS[context]}: ваша цель — ниже ${десятичное(ceiling)} ммоль/л`
+              ? warning ? GLUCOSE_CONTEXT_LABELS[context] : `${GLUCOSE_CONTEXT_LABELS[context]}: ваша цель — ниже ${десятичное(ceiling)} ммоль/л`
               : 'Выберите момент замера. Время на часах не определяет, когда вы ели.'}
           </div>
 
@@ -243,7 +245,7 @@ export function GlucoseEntry({
           <span className="badge badge--solid" style={{ ['--dot' as string]: preview.color }}>
             <span className="badge__dot" />{preview.label}
           </span>
-          {ceiling !== null && <span>Ваша цель — ниже {десятичное(ceiling)} ммоль/л</span>}
+          {!warning && ceiling !== null && <span>Ваша цель — ниже {десятичное(ceiling)} ммоль/л</span>}
         </div>}
 
         <Reveal open={warning !== null}>
@@ -283,12 +285,11 @@ export function GlucoseList({
   onUpdate?: (reading: GlucoseReading, expected: GlucoseReading) => Promise<void>
 }) {
   const orbitEdit = useContext(OrbitEditContext)
-  const [editingId, setEditingId] = useState<string | null>(null)
+  const { rows, editingId, setDraft, close, missing } = useEditableRows(readings)
 
-  if (readings.length === 0) {
+  if (rows.length === 0) {
     return <div className="chart__empty">За выбранный период замеров сахара нет</div>
   }
-  const rows = [...readings].sort((a, b) => b.ts - a.ts)
   const editable = Boolean(onUpdate)
   const columns = 5 + (onDelete || editable ? 1 : 0)
 
@@ -311,7 +312,7 @@ export function GlucoseList({
             const editing = editingId === reading.id
             return (
               <Fragment key={reading.id}>
-              <tr data-editing={editing || undefined}>
+              <tr data-editing={editing || undefined} style={editing && missing ? { display: 'none' } : undefined}>
                 <td data-col="when">{DATE_TIME.format(reading.ts)}</td>
                 <td data-col="val" className="num">
                   {десятичное(reading.mmol)}
@@ -337,7 +338,7 @@ export function GlucoseList({
                           aria-label={`Изменить замер от ${DATE_TIME.format(reading.ts)}`}
                           aria-haspopup={orbitEdit ? 'dialog' : undefined}
                           aria-expanded={orbitEdit ? undefined : editing}
-                          onClick={() => orbitEdit ? orbitEdit(reading, !!onDelete) : setEditingId(editing ? null : reading.id)}
+                          onClick={() => orbitEdit ? orbitEdit(reading, !!onDelete) : setDraft(editing ? null : reading)}
                         >
                           <PencilIcon />
                         </button>
@@ -350,16 +351,16 @@ export function GlucoseList({
               {editing && onUpdate && (
                 <tr data-editor="true" className="no-print">
                   <td colSpan={columns}>
-                    <GlucoseEditor
+                    <GlucoseEditor missing={missing}
                       reading={reading}
                       onDelete={onDelete ? async original => {
                         await onDelete(original)
-                        setEditingId(id => id === original.id ? null : id)
+                        close(original.id)
                       } : undefined}
-                      onCancel={() => setEditingId(null)}
+                      onCancel={() => close(reading.id)}
                       onSave={async (next, original) => {
                         await onUpdate(next, original)
-                        setEditingId(null)
+                        close(reading.id)
                       }}
                     />
                   </td>
@@ -403,10 +404,11 @@ export function GlucoseTiles({ summary, targets }: { summary: GlucoseSummary; ta
         <div className="card">
           <div className="tile__label">Замеры в цели</div>
           <div className="lead__value" style={{ fontSize: 'var(--fs-5)' }}>
-            {Math.round(summary.withinTarget * 100)}%
+            {summary.withinTarget === null ? '—' : Math.round(summary.withinTarget * 100) + '%'}
           </div>
           <div className="tile__note">
-            с учётом момента замера: ниже {десятичное(targets.fastingMax)} натощак и {десятичное(targets.postMealMax)} после
+            {summary.byContext.unknown && <>Без момента замера исключено из расчёта доли — {summary.byContext.unknown.count}. </>}
+            Цель — ниже {десятичное(targets.fastingMax)} натощак и {десятичное(targets.postMealMax)} после
             еды
           </div>
         </div>
@@ -438,10 +440,10 @@ export function GlucoseTiles({ summary, targets }: { summary: GlucoseSummary; ta
       </div>
       <details className="card no-print">
         <summary>Подробные показатели сахара</summary>
-        <p>Дней с замерами: {summary.days}. Медиана: {десятичное(summary.median)} ммоль/л. Выше личной цели: {summary.highCount} замеров.</p>
+        <p>Дней с замерами: {summary.days}. Медиана: {десятичное(summary.median)} ммоль/л. {summary.withinTarget !== null && <>Выше личной цели: {summary.highCount} замеров.</>}</p>
         <p className="muted">Медиана — середина упорядоченного ряда замеров. Доля замеров в цели не показывает время в диапазоне. Редкие замеры не заменяют непрерывный мониторинг и анализ HbA1c.</p>
         <div className="table-scroll"><table><thead><tr><th>Момент замера</th><th>Замеров</th><th>Средняя, ммоль/л</th><th>Мин. — макс., ммоль/л</th></tr></thead><tbody>
-          {GLUCOSE_CONTEXT_ORDER.map(context => { const stats = summary.byContext[context]; return stats ? <tr key={context}><th scope="row">{GLUCOSE_CONTEXT_LABELS[context]}</th><td>{stats.count}</td><td>{десятичное(stats.avg)}</td><td>{десятичное(stats.min)} — {десятичное(stats.max)}</td></tr> : null })}
+          {[...GLUCOSE_CONTEXT_ORDER, 'unknown' as const].map(context => { const stats = summary.byContext[context]; return stats ? <tr key={context}><th scope="row">{GLUCOSE_CONTEXT_LABELS[context]}</th><td>{stats.count}</td><td>{десятичное(stats.avg)}</td><td>{десятичное(stats.min)} — {десятичное(stats.max)}</td></tr> : null })}
         </tbody></table></div>
       </details>
     </>

@@ -202,7 +202,7 @@ export function run() {
 
   // ── выгрузка в календарь ────────────────────────────────────────────────
   {
-    const ics = (m) => buildCalendar([m], ПОНЕДЕЛЬНИК)
+    const ics = (m) => buildCalendar([разложить(m).приём], ПОНЕДЕЛЬНИК)
     check('ежедневный уходит простым правилом', ics(ежедневный).includes('RRULE:FREQ=DAILY\r\n'))
     check('через день — правило с шагом два', ics(черезДеньПрепарат).includes('RRULE:FREQ=DAILY;INTERVAL=2'), '')
     check(

@@ -3,9 +3,9 @@
  * including both offline catalogues, plus a digest of their contents.
  * This source is a template; vite.config.ts writes the final dist/sw.js.
  */
-const BUILD_ID = '8c51453a9fd4cdbfdc77'
-const VERSION = '0.79.0'
-const PRECACHE = ["./","./apple-touch-icon.png","./assets/index-BbIBYt2s.js","./assets/index-BdLieQx8.js","./assets/index-DhvkbcAG.js","./assets/index-DwonQ37U.css","./assets/journal-sprig-B2Yt3N-E.webp","./assets/web-7cscdNuj.js","./assets/web-B4mvef6s.js","./assets/web-BbnF-T6r.js","./assets/web-DTcc8APG.js","./assets/web-cC_z-5Md.js","./drugs.json","./fonts/Literata-OFL.txt","./fonts/Literata.ttf","./fonts/Roboto-OFL.txt","./fonts/Roboto.ttf","./fonts/RobotoCondensed-OFL.txt","./fonts/RobotoCondensed.ttf","./fonts/sources.json","./icon-192.png","./icon-512.png","./icon-maskable.svg","./icon.svg","./index.html","./manifest.webmanifest","./origin-migration.css","./origin-migration.html","./origin-migration.js","./supplements.json"]
+const BUILD_ID = 'e8851a91733fc31f80e2'
+const VERSION = '0.80.0'
+const PRECACHE = ["./","./apple-touch-icon.png","./assets/index-B_MlHgL9.js","./assets/index-Dm7lm8p_.js","./assets/index-DwonQ37U.css","./assets/index-U15MlPIZ.js","./assets/journal-sprig-B2Yt3N-E.webp","./assets/web-BNFx9uHs.js","./assets/web-CIujod6s.js","./assets/web-D8nh35NT.js","./assets/web-PNHLUNVS.js","./assets/web-TArhCEYV.js","./drugs.json","./fonts/Literata-OFL.txt","./fonts/Literata.ttf","./fonts/Roboto-OFL.txt","./fonts/Roboto.ttf","./fonts/RobotoCondensed-OFL.txt","./fonts/RobotoCondensed.ttf","./fonts/sources.json","./icon-192.png","./icon-512.png","./icon-maskable.svg","./icon.svg","./index.html","./manifest.webmanifest","./origin-migration.css","./origin-migration.html","./origin-migration.js","./supplements.json"]
 const CACHE_PREFIX = 'omron-bp-v5:' + self.registration.scope + ':'
 const CACHE = CACHE_PREFIX + BUILD_ID
 const LEGACY_CACHE = 'omron-bp-v4'

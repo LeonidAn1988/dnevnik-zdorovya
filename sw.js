@@ -3,9 +3,9 @@
  * including both offline catalogues, plus a digest of their contents.
  * This source is a template; vite.config.ts writes the final dist/sw.js.
  */
-const BUILD_ID = 'cd9100567b5dc3b94146'
-const VERSION = '0.82.0'
-const PRECACHE = ["./","./apple-touch-icon.png","./assets/index-Bj_2Td6B.css","./assets/index-D0uRlgxa.js","./assets/index-Ddqp__-_.js","./assets/index-fTSST2HZ.js","./assets/journal-sprig-B2Yt3N-E.webp","./assets/web-B2SOpivh.js","./assets/web-B6eIbhNp.js","./assets/web-C58FCKj3.js","./assets/web-C9EiULA_.js","./assets/web-od4DxHC8.js","./drugs.json","./fonts/Literata-OFL.txt","./fonts/Literata.ttf","./fonts/Roboto-OFL.txt","./fonts/Roboto.ttf","./fonts/RobotoCondensed-OFL.txt","./fonts/RobotoCondensed.ttf","./fonts/sources.json","./icon-192.png","./icon-512.png","./icon-maskable.svg","./icon.svg","./index.html","./manifest.webmanifest","./origin-migration.css","./origin-migration.html","./origin-migration.js","./supplements.json"]
+const BUILD_ID = 'c22286becd5e3e9b0166'
+const VERSION = '0.83.0'
+const PRECACHE = ["./","./apple-touch-icon.png","./assets/index-BSZxtjJu.js","./assets/index-BXmm6kvd.js","./assets/index-RzmhDcYR.css","./assets/index-n6lOA92l.js","./assets/journal-sprig-B2Yt3N-E.webp","./assets/web-B6d-_jDj.js","./assets/web-CaATIPnH.js","./assets/web-D_cL29OV.js","./assets/web-DvgGZ2H9.js","./assets/web-bDwq3jKL.js","./drugs.json","./fonts/Literata-OFL.txt","./fonts/Literata.ttf","./fonts/Roboto-OFL.txt","./fonts/Roboto.ttf","./fonts/RobotoCondensed-OFL.txt","./fonts/RobotoCondensed.ttf","./fonts/sources.json","./icon-192.png","./icon-512.png","./icon-maskable.svg","./icon.svg","./index.html","./manifest.webmanifest","./origin-migration.css","./origin-migration.html","./origin-migration.js","./supplements.json"]
 const CACHE_PREFIX = 'omron-bp-v5:' + self.registration.scope + ':'
 const CACHE = CACHE_PREFIX + BUILD_ID
 const LEGACY_CACHE = 'omron-bp-v4'
@@ -53,13 +53,25 @@ self.addEventListener('message', event => {
       };
     });
   }
+  var PUSH_CHANGED = "diary.push.changed";
+  function sameLinxConsent(a, b = a) {
+    return !a.solo && !b.solo && !a.stopping && !b.stopping && a.binding === b.binding && !!a.device && a.device === b.device && !!a.pair && a.pair === b.pair && !!a.person && a.person === b.person && !!a.since && Number.isSafeInteger(a.since) && a.since > 0 && a.since === b.since;
+  }
   function claim(state, nonce) {
+    if (state.seen.includes(nonce)) return state;
     return { ...state, seen: [...state.seen.slice(-63), nonce] };
   }
 
   // src/pwa/worker.ts
   var worker = self;
   var { registration } = worker;
+  async function diaryWindows() {
+    const windows = await worker.clients.matchAll({ type: "window" });
+    return windows.filter((c) => {
+      const url = new URL(c.url);
+      return [registration.scope, registration.scope + "index.html"].includes(url.origin + url.pathname);
+    });
+  }
   function valid(input, now) {
     if (!input || typeof input !== "object") return false;
     const p = input;
@@ -73,17 +85,26 @@ self.addEventListener('message', event => {
     const plan = at !== void 0;
     const id = plan ? "at/" + at : nonce;
     const trial = (state) => !!state.solo && state.plan && state.trial?.nonce === nonce && state.trial.expiresAt >= Date.now() && (state.trial.at === void 0 || state.trial.expiresAt === expiresAt);
-    const permitted = (state) => !!state && !state.stopping && state.binding === binding && (plan ? state.plan && state.times.includes(at) : state.solo ? trial(state) : !!state.since);
+    const permitted = (state, owner2) => {
+      if (!state || state.stopping || state.binding !== binding) return false;
+      if (plan) return state.plan && state.times.includes(at);
+      if (state.solo) return !owner2 && trial(state);
+      const now = Date.now();
+      return sameLinxConsent(state, owner2) && state.since !== void 0 && state.since <= now && (state.expires === void 0 || state.expires > now);
+    };
     const accepted = await delivery(registration.scope, (state) => {
-      if (!permitted(state)) return [false];
+      if (!permitted(state) || expiresAt <= Date.now()) return [void 0];
       if (!plan && state.solo) {
-        if (state.trial?.shownAt || state.seen.includes(id)) return [false];
-        return ["test", claim(state, id)];
+        if (state.trial?.shownAt || state.seen.includes(id)) return [void 0];
+        return [{ kind: "test" }, claim(state, id)];
       }
-      return [state.seen.includes(id) ? "already" : "new", claim(state, id)];
+      const owner2 = plan ? void 0 : state;
+      if (state.seen.includes(id)) return [{ kind: "already", owner: owner2 }];
+      return [{ kind: "new", owner: owner2 }, owner2 && navigator.locks ? void 0 : claim(state, id)];
     });
     if (!accepted || expiresAt <= Date.now()) return;
-    const test = accepted === "test";
+    const { kind, owner } = accepted;
+    const test = kind === "test";
     const tag = test ? "diary-test" : plan ? "diary-plan" : "diary-linx";
     try {
       await registration.showNotification("\u0414\u043D\u0435\u0432\u043D\u0438\u043A \u0437\u0434\u043E\u0440\u043E\u0432\u044C\u044F", {
@@ -92,14 +113,14 @@ self.addEventListener('message', event => {
         icon: new URL("icon-192.png", registration.scope).href,
         data: { nonce },
         timestamp: Date.now(),
-        renotify: accepted !== "already",
-        silent: accepted === "already"
+        renotify: kind !== "already",
+        silent: kind === "already"
       });
     } catch (error) {
-      if (accepted !== "already")
+      if (kind !== "already" && !(owner && navigator.locks))
         await delivery(
           registration.scope,
-          (state) => state?.binding === binding ? [
+          (state) => state?.binding === binding && (!owner || sameLinxConsent(state, owner)) ? [
             null,
             {
               ...state,
@@ -110,12 +131,16 @@ self.addEventListener('message', event => {
         );
       throw error;
     }
+    const shownAt = Date.now();
     if (!await delivery(registration.scope, (state) => {
-      if (!permitted(state) || Date.now() >= expiresAt) return [false];
-      if (test && state.trial) return [true, { ...state, trial: { ...state.trial, shownAt: Date.now() } }];
+      if (!permitted(state, owner) || test && !state.solo || Date.now() >= expiresAt) return [false];
+      if (test && state.trial) return [true, { ...state, trial: { ...state.trial, shownAt } }];
+      if (owner && kind === "new") return [true, { ...claim(state, id), linxShownAt: shownAt }];
       return [true];
     }) || Date.now() >= expiresAt) {
       for (const n of await registration.getNotifications({ tag })) if (n.data?.nonce === nonce) n.close();
+    } else if (owner && kind === "new") {
+      for (const tab of await diaryWindows()) tab.postMessage(PUSH_CHANGED);
     }
   }
   worker.addEventListener("push", (event) => {
@@ -134,11 +159,7 @@ self.addEventListener('message', event => {
     event.notification.close();
     event.waitUntil(
       (async () => {
-        const windows = await worker.clients.matchAll({ type: "window" });
-        const target = windows.find((c) => {
-          const url = new URL(c.url);
-          return [registration.scope, registration.scope + "index.html"].includes(url.origin + url.pathname);
-        });
+        const [target] = await diaryWindows();
         if (target) await target.focus();
         else await worker.clients.openWindow(registration.scope);
       })()

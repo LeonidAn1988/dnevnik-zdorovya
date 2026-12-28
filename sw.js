@@ -3,9 +3,9 @@
  * including both offline catalogues, plus a digest of their contents.
  * This source is a template; vite.config.ts writes the final dist/sw.js.
  */
-const BUILD_ID = 'c22286becd5e3e9b0166'
-const VERSION = '0.83.0'
-const PRECACHE = ["./","./apple-touch-icon.png","./assets/index-BSZxtjJu.js","./assets/index-BXmm6kvd.js","./assets/index-RzmhDcYR.css","./assets/index-n6lOA92l.js","./assets/journal-sprig-B2Yt3N-E.webp","./assets/web-B6d-_jDj.js","./assets/web-CaATIPnH.js","./assets/web-D_cL29OV.js","./assets/web-DvgGZ2H9.js","./assets/web-bDwq3jKL.js","./drugs.json","./fonts/Literata-OFL.txt","./fonts/Literata.ttf","./fonts/Roboto-OFL.txt","./fonts/Roboto.ttf","./fonts/RobotoCondensed-OFL.txt","./fonts/RobotoCondensed.ttf","./fonts/sources.json","./icon-192.png","./icon-512.png","./icon-maskable.svg","./icon.svg","./index.html","./manifest.webmanifest","./origin-migration.css","./origin-migration.html","./origin-migration.js","./supplements.json"]
+const BUILD_ID = '2eb12a68cff9d2f120db'
+const VERSION = '0.84.0'
+const PRECACHE = ["./","./apple-touch-icon.png","./assets/index-Ckck4pbs.js","./assets/index-DExfGeaX.js","./assets/index-Dod_V8mu.js","./assets/index-PnyWNuSQ.css","./assets/journal-sprig-B2Yt3N-E.webp","./assets/web-B9Squ5Cc.js","./assets/web-CGYPhA7m.js","./assets/web-CKmHTHt6.js","./assets/web-Ci7SL6cr.js","./assets/web-Dt0HM_la.js","./drugs.json","./fonts/Literata-OFL.txt","./fonts/Literata.ttf","./fonts/Roboto-OFL.txt","./fonts/Roboto.ttf","./fonts/RobotoCondensed-OFL.txt","./fonts/RobotoCondensed.ttf","./fonts/sources.json","./icon-192.png","./icon-512.png","./icon-maskable.svg","./icon.svg","./index.html","./manifest.webmanifest","./origin-migration.css","./origin-migration.html","./origin-migration.js","./supplements.json"]
 const CACHE_PREFIX = 'omron-bp-v5:' + self.registration.scope + ':'
 const CACHE = CACHE_PREFIX + BUILD_ID
 const LEGACY_CACHE = 'omron-bp-v4'
@@ -60,6 +60,66 @@ self.addEventListener('message', event => {
   function claim(state, nonce) {
     if (state.seen.includes(nonce)) return state;
     return { ...state, seen: [...state.seen.slice(-63), nonce] };
+  }
+
+  // src/pwa/monitorStore.ts
+  var monitorTag = "diary-family";
+  var monitorDelivery = (scope, change) => delivery(scope, change, "family-monitor");
+
+  // src/pwa/relayEndpoint.ts
+  var soloEndpoint = "https://sync.leo-workbench.msk.ru";
+
+  // src/pwa/monitorWorker.ts
+  async function stillDue({ binding, nonce, expiresAt }) {
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), Math.min(5e3, expiresAt - Date.now()));
+    try {
+      const response = await fetch(soloEndpoint + "/v2/family-check", {
+        method: "POST",
+        credentials: "omit",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+        redirect: "error",
+        headers: { Authorization: "Bearer " + binding, "Content-Type": "application/json" },
+        body: JSON.stringify({ id: binding, nonce }),
+        signal: controller.signal
+      });
+      return response.ok && (await response.json())?.ok === true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+  async function notifyMonitor(reg, wake) {
+    const { binding, nonce, expiresAt } = wake;
+    const permitted = (s) => !!s && s.phase === "active" && s.binding === binding && expiresAt > Date.now() && (s.expires === void 0 || s.expires > Date.now());
+    const allowed = await monitorDelivery(reg.scope, (s) => [permitted(s) && !s.seen.includes(nonce)]);
+    if (!allowed || !await stillDue(wake)) return;
+    const claimed = await monitorDelivery(
+      reg.scope,
+      (s) => permitted(s) && !s.seen.includes(nonce) ? [true, { ...s, notice: { nonce, at: Date.now() }, seen: [...s.seen.slice(-63), nonce] }] : [false]
+    );
+    if (!claimed || expiresAt <= Date.now()) return;
+    try {
+      await reg.showNotification("\u0414\u043D\u0435\u0432\u043D\u0438\u043A \u0437\u0434\u043E\u0440\u043E\u0432\u044C\u044F", {
+        body: "\u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0441\u0435\u043C\u0435\u0439\u043D\u044B\u0439 \u043C\u043E\u043D\u0438\u0442\u043E\u0440\u0438\u043D\u0433 \u0432 \u0434\u043D\u0435\u0432\u043D\u0438\u043A\u0435.",
+        icon: new URL("icon-192.png", reg.scope).href,
+        tag: monitorTag,
+        data: { nonce },
+        renotify: true
+      });
+    } catch (error) {
+      await monitorDelivery(reg.scope, (s) => s?.binding === binding ? [null, {
+        ...s,
+        notice: s.notice?.nonce === nonce ? void 0 : s.notice,
+        seen: s.seen.filter((item) => item !== nonce)
+      }] : [null]);
+      throw error;
+    }
+    if (!await monitorDelivery(reg.scope, (s) => [permitted(s) && s.notice?.nonce === nonce])) {
+      for (const n of await reg.getNotifications({ tag: monitorTag })) if (n.data?.nonce === nonce) n.close();
+    }
   }
 
   // src/pwa/worker.ts
@@ -143,6 +203,15 @@ self.addEventListener('message', event => {
       for (const tab of await diaryWindows()) tab.postMessage(PUSH_CHANGED);
     }
   }
+  worker.addEventListener("message", (event) => {
+    if (event.data === "diary-family-ready") event.ports[0]?.postMessage({ supported: true });
+  });
+  async function routePush(payload) {
+    if (!valid(payload, Date.now())) return;
+    if (payload.at === void 0 && await monitorDelivery(registration.scope, (s) => [s?.binding === payload.binding]))
+      return notifyMonitor(registration, payload);
+    return navigator.locks ? navigator.locks.request("diary-linx-notice", () => notify(payload)) : notify(payload);
+  }
   worker.addEventListener("push", (event) => {
     let payload;
     try {
@@ -150,18 +219,19 @@ self.addEventListener('message', event => {
     } catch {
       return;
     }
-    event.waitUntil(
-      navigator.locks ? navigator.locks.request("diary-linx-notice", () => notify(payload)) : notify(payload)
-    );
+    event.waitUntil(routePush(payload));
   });
   worker.addEventListener("notificationclick", (event) => {
-    if (!["diary-plan", "diary-linx", "diary-test"].includes(event.notification.tag)) return;
+    if (!["diary-plan", "diary-linx", "diary-test", monitorTag].includes(event.notification.tag)) return;
+    const family = event.notification.tag === monitorTag;
     event.notification.close();
     event.waitUntil(
       (async () => {
         const [target] = await diaryWindows();
-        if (target) await target.focus();
-        else await worker.clients.openWindow(registration.scope);
+        if (target) {
+          await target.focus();
+          if (family) target.postMessage({ type: "family-monitor" });
+        } else await worker.clients.openWindow(registration.scope + (family ? "#family-monitor" : ""));
       })()
     );
   });

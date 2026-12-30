@@ -27,12 +27,14 @@
         if (density === 'compact' || density === 'roomy') root.dataset.density = density
         var style = localStorage.getItem('interfaceStyle')
         if (['classic', 'modern', 'journal', 'rhythm', 'clear', 'orbit'].indexOf(style) >= 0 && style !== 'classic') root.dataset.interface = style
-        // Перезагрузка из настроек открывает стартовый экран. Chromium может
-        // вернуть на него прокрутку прежней страницы даже после pageshow.
-        // При возврате назад и при начале ввода позицией управляет навигация.
+        // Если браузер заново создал документ вложенной формы, дневник
+        // открывает стартовый экран. Не переносим на него прокрутку формы.
+        // При возврате к живой странице из кэша этот код не выполняется.
         const navigationType = window.navigation?.activation?.navigationType ??
           performance.getEntriesByType('navigation')[0]?.type
-        if (style === 'orbit' && history.scrollRestoration === 'auto' && navigationType === 'reload') {
+        const fromForm = history.state?.omron > 0 &&
+          (navigationType === 'traverse' || navigationType === 'back_forward')
+        if (style === 'orbit' && history.scrollRestoration === 'auto' && (navigationType === 'reload' || fromForm)) {
           history.scrollRestoration = 'manual'
           let restoring = true
           const release = () => {
@@ -110,8 +112,8 @@
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <title>Дневник здоровья · давление и сахар</title>
-    <script type="module" crossorigin src="./assets/index-CW8FCeJG.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-54bYHz6i.css">
+    <script type="module" crossorigin src="./assets/index-BkfE6N5t.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BWYw3kHR.css">
   </head>
   <body>
     <div id="root"></div>
